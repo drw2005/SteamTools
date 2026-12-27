@@ -36,27 +36,26 @@ jobs:
         id: loc
         run: |
           $publishRoot = 'src/BD.WTTS.Client.Avalonia.App/bin/Release/Publish'
-          $dir = Get-ChildItem -Path $publishRoot -Directory |
-            Where-Object { $_.Name -notlike '*_MSIX*' -and $_.Name -like 'Steam++_*' } |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $dir) {
-            $dir = Get-ChildItem -Path $publishRoot -Directory |
-              Where-Object { $_.Name -notlike '*_MSIX*' -and $_.Name -notlike 'native*' -and $_.Name -notlike '*.7z' } |
-              Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          }
+          $dirs = Get-ChildItem -LiteralPath $publishRoot -Directory |
+            Where-Object { $_.Name -like '*Steam++_v*' -and $_.Name -notlike '*_MSIX*' }
+          $dir = $dirs | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $dir) { throw 'publish output not found' }
-          Write-Output "dir=$($dir.FullName)"
-          "dir=$($dir.FullName)" >> $env:GITHUB_OUTPUT
-          if (-not (Test-Path (Join-Path $dir.FullName 'Steam++.exe'))) { throw 'Steam++.exe not found in publish dir' }
-          if (-not (Test-Path (Join-Path $dir.FullName 'dotnet/shared'))) { throw 'bundled dotnet runtime not found in publish dir' }
-          Get-ChildItem -LiteralPath $dir.FullName | Select-Object Name, Length | Format-Table -AutoSize
+          $full = $dir.FullName
+          Write-Output "dir=$full"
+          "dir=$full" >> $env:GITHUB_OUTPUT
+          if (-not (Test-Path -LiteralPath (Join-Path $full 'Steam++.exe'))) { throw 'Steam++.exe not found in publish dir' }
+          if (-not (Test-Path -LiteralPath (Join-Path $full 'dotnet\shared'))) { throw 'bundled dotnet runtime not found in publish dir' }
+          if (-not (Test-Path -LiteralPath (Join-Path $full 'modules\Accelerator\BD.WTTS.Client.Plugins.Accelerator.dll'))) { throw 'Accelerator module not found in publish dir' }
+          Get-ChildItem -LiteralPath $full | Select-Object Name, Length | Format-Table -AutoSize
 
       - name: Pack portable zip
         run: |
           $dir = "${{ steps.loc.outputs.dir }}"
           $zip = Join-Path $env:GITHUB_WORKSPACE 'SteamTools-GitHubOnly-win-x64.zip'
-          Compress-Archive -Path (Join-Path $dir '*') -DestinationPath $zip -Force
-          Get-Item $zip | Select-Object FullName, Length
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($dir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          Get-Item -LiteralPath $zip | Select-Object FullName, Length
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
