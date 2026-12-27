@@ -65,7 +65,7 @@ static partial class XunYouSDK
     /// <summary>
     /// 当前运行环境是否支持使用迅游加速器
     /// </summary>
-    public static bool IsSupported { get; private set; }
+    public static bool IsSupported => false; // 裁剪版不提供迅游游戏加速
 
 #if WINDOWS
     static XunYouSDK()
@@ -76,7 +76,6 @@ static partial class XunYouSDK
             {
                 case Architecture.X86:
                 case Architecture.X64:
-                    IsSupported = true;
                     switch (RuntimeInformation.ProcessArchitecture)
                     {
                         case Architecture.X86:

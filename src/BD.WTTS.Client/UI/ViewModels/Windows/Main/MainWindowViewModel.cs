@@ -127,14 +127,6 @@ public sealed partial class MainWindowViewModel : WindowViewModel
             PluginCount = plugins.Count;
             pluginInitialization = PluginsCore.InitializePluginsAsync(plugins);
         }
-        try
-        {
-            SteamConnectService.Current.Initialize();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(nameof(MainWindowViewModel), ex, "Steam connection initialization failed.");
-        }
 #endif
 
         await pluginInitialization;

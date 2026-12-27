@@ -203,9 +203,8 @@ public sealed partial class ProxyService
     {
         //if (!IsEnableScript)
         //return null;
-        if (!ProxyScripts.Items.Any_Nullable())
-            return null;
-        return ProxyScripts.Items!.Where(w => !w.Disable).OrderBy(x => x.Order);
+        // 裁剪版仅保留 GitHub 加速，禁用脚本加速。
+        return null;
     }
 
     public Task<IEnumerable<ScriptDTO>?> EnableProxyScripts => Task.FromResult<IEnumerable<ScriptDTO>?>(activeProxyScripts);
@@ -221,8 +220,9 @@ public sealed partial class ProxyService
 
     public bool IsEnableScript
     {
-        get => ProxySettings.IsEnableScript.Value;
-        set => ProxySettings.IsEnableScript.Value = value;
+        // 裁剪版仅保留 GitHub 加速，禁用脚本加速。
+        get => false;
+        set { }
     }
 
     public bool IsOnlyWorkSteamBrowser
@@ -328,18 +328,8 @@ public sealed partial class ProxyService
             return; // 加速项目初始化失败时，中止初始化
         }
 
-        try
-        {
-            await InitializeScriptAsync();
-        }
-        catch (Exception ex)
-        {
-            InitializationException = ex;
-            this.RaisePropertyChanged(nameof(InitializationException));
-            Toast.LogAndShowT(ex, nameof(ProxyService),
-                msg: "Script init fail.");
-            return; // 脚本数据初始化失败时，中止初始化
-        }
+        // 裁剪版仅保留 GitHub 加速，不加载脚本加速服务。
+        ProxySettings.IsEnableScript.Value = false;
 
         try
         {
@@ -469,7 +459,7 @@ public sealed partial class ProxyService
                 Toast.Show(ToastIcon.Info, Strings.Info_LoadingAgentTakesTime____.Format(stopwatch.ElapsedMilliseconds, result.IsSuccess, result.Code, result.Content?.Count));
 #endif
                 if (result.IsSuccess && result.Content != null)
-                    ProxyDomains.AddOrUpdate(result.Content);
+                    ProxyDomains.AddOrUpdate(GitHubAccelerateFilter.Filter(result.Content));
             }
             catch (Exception ex)
             {
@@ -527,7 +517,7 @@ public sealed partial class ProxyService
                 }
                 if (accelerates.Any_Nullable())
                 {
-                    ProxyDomains.AddOrUpdate(accelerates!);
+                    ProxyDomains.AddOrUpdate(GitHubAccelerateFilter.Filter(accelerates!));
                 }
             }
         }

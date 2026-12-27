@@ -312,7 +312,7 @@ An error occurred while retrieving achievement statistics, either because the ga
     <comment>Comment=;Author=沙中金</comment>
   </data>
   <data name="CommunityFix" xml:space="preserve">
-    <value>Network routing</value>
+    <value>GitHub Acceleration</value>
     <comment>Comment=网络加速（因为不止加速steam社区）;Author=沙中金</comment>
   </data>
   <data name="CommunityFix_ItemsEmpty" xml:space="preserve">

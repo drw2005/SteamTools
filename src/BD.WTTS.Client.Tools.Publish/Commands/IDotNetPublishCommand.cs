@@ -873,7 +873,8 @@ $"""
                         arg.RuntimeIdentifier = $"win-{ArchToString(architecture)}";
                         arg.UseAppHost = false;
                         arg.SingleFile = false;
-                        arg.ReadyToRun = !isDebug;
+                        // github-only: 关闭 ReadyToRun，降低构建内存峰值（便携包用 JIT 即可）
+                        arg.ReadyToRun = false;
                         arg.Trimmed = false;
                         arg.SelfContained = false;
                         break;
@@ -1057,7 +1058,8 @@ publish -c {0} -p:OutputType={1} -p:PublishDir=bin\{0}\Publish\win-any -p:Publis
                appconfigFileName,
             };
 
-            ObfuscarHelper.Start(appHostPublishDir);
+            // github-only: 跳过 AppHost 混淆（Obfuscar 3.x 与本项目配置不兼容，且混淆不影响运行）
+            //ObfuscarHelper.Start(appHostPublishDir);
 
             foreach (var item in apphostfilenames)
             {
@@ -1183,6 +1185,12 @@ publish -c {0} -p:OutputType={1} -p:PublishDir=bin\{0}\Publish\win-any -p:Publis
         argumentList.Add("-v");
         argumentList.Add("q");
         argumentList.Add("/property:WarningLevel=1");
+        // github-only: 关闭分析器与共享编译进程，降低构建内存占用
+        argumentList.Add("-p:RunAnalyzers=false");
+        argumentList.Add("-p:EnableNETAnalyzers=false");
+        argumentList.Add("-p:UseSharedCompilation=false");
+        argumentList.Add("-m:2");
+        argumentList.Add("-nodeReuse:false");
 
         // .NET 运行时随应用程序一同发布，因此无需在目标计算机上安装运行时。 如果指定了运行时标识符，并且项目是可执行项目（而不是库项目），则默认值为 true。
         if (arg.SelfContained.HasValue)
@@ -1201,14 +1209,8 @@ publish -c {0} -p:OutputType={1} -p:PublishDir=bin\{0}\Publish\win-any -p:Publis
 
     static IEnumerable<string> GetPluginNames(Platform platform)
     {
+        // 裁剪版仅保留 GitHub 加速所需的 Accelerator 插件。
         yield return AssemblyInfo.Accelerator;
-        yield return AssemblyInfo.GameAccount;
-        yield return AssemblyInfo.GameList;
-        yield return AssemblyInfo.Authenticator;
-        yield return AssemblyInfo.SteamIdleCard;
-        yield return AssemblyInfo.GameTools;
-        if (platform == Platform.Windows)
-            yield return AssemblyInfo.ArchiSteamFarmPlus;
     }
 
     /// <summary>

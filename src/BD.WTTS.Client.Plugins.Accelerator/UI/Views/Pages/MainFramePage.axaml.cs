@@ -18,18 +18,12 @@ public partial class MainFramePage : UserControl
                 "Could not navigate to nested page {page}.", args.SourcePageType?.FullName);
             Toast.Show(ToastIcon.Error, Strings.Error_PageFault);
         };
-
-        Tabs.SelectionChanged += Tabs_SelectionChanged;
     }
 
     protected override void OnLoaded(RoutedEventArgs e)
     {
         base.OnLoaded(e);
-
-        if (Tabs.SelectedIndex < 0 && Tabs.ItemCount > 0)
-            Tabs.SelectedIndex = 0;
-        else
-            ShowSelectedPage();
+        ShowGitHubAcceleratorPage();
     }
 
     protected override void OnUnloaded(RoutedEventArgs e)
@@ -57,7 +51,7 @@ public partial class MainFramePage : UserControl
             await Plugin.Instance.OnInitializeAsync();
             serviceWait?.Cancel();
             serviceWait = null;
-            ShowSelectedPage();
+            ShowGitHubAcceleratorPage();
         }
         catch (Exception ex)
         {
@@ -74,13 +68,7 @@ public partial class MainFramePage : UserControl
     private async void ViewServiceLogsButton_Click(object? sender, RoutedEventArgs e) => await LogFilesDialog.ShowAsync(this,
         Path.Combine(IApplication.LogDirPath, AssemblyInfo.Accelerator), Strings.CommunityFix_ProxyLog);
 
-    private void Tabs_SelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (e.Source == Tabs)
-            ShowSelectedPage();
-    }
-
-    private async void ShowSelectedPage()
+    private async void ShowGitHubAcceleratorPage()
     {
         if (!IsLoaded || serviceWait != null)
             return;
@@ -124,14 +112,8 @@ public partial class MainFramePage : UserControl
         }
 
         WaitingForService.IsVisible = false;
-        var pageType = Tabs.SelectedItem switch
-        {
-            var item when ReferenceEquals(item, AcceleratorTab) => typeof(AcceleratorPage2),
-            var item when ReferenceEquals(item, ScriptTab) => typeof(ScriptPage),
-            _ => null,
-        };
-
-        if (pageType is not null && InnerNavFrame.CurrentSourcePageType != pageType)
+        var pageType = typeof(AcceleratorPage2);
+        if (InnerNavFrame.CurrentSourcePageType != pageType)
             InnerNavFrame.Navigate(pageType, null, FrameEffect.NoTransition);
     }
 }

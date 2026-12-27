@@ -197,7 +197,7 @@ partial class ProxyService
             lock (SettingsPropertyBase.GetSynchronizationRoot<ProxySettings_>())
             {
                 scriptRevision = Interlocked.Read(ref scriptConfigurationRevision);
-                isEnableScript = ProxySettings.IsEnableScript.Value;
+                isEnableScript = false; // 裁剪版仅保留 GitHub 加速，禁用脚本加速
                 onlyEnableProxyScript = ProxySettings.OnlyEnableProxyScript.Value;
                 scopeMode = ProxySettings.ScriptInjectScopeMode.Value;
                 presets = ProxySettings.ScriptUserAgentPresets.Value;

@@ -141,7 +141,8 @@
 		</Border>
 		<spp:TitleBar Name="TitleBarHost">
 			<spp:TitleBar.ActionContent>
-				<StackPanel Orientation="Horizontal" Spacing="8">
+				<!-- 裁剪版：隐藏通知与账号登录入口 -->
+				<StackPanel IsVisible="False" Orientation="Horizontal" Spacing="8">
 					<DropDownButton
                         Width="40"
                         Height="40"
