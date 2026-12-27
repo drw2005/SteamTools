@@ -32,35 +32,24 @@ jobs:
         run: |
           dotnet run --project src/BD.WTTS.Client.Tools.Publish/BD.WTTS.Client.Tools.Publish.csproj --configuration Release --no-launch-profile -- run --rids win-x64 --aot false
 
-      - name: Locate publish output
+      - name: Locate portable publish output
         id: loc
         run: |
-          $dir = Get-ChildItem -Path src/BD.WTTS.Client.Avalonia.App/bin/Release/Publish -Directory |
+          $publishRoot = 'src/BD.WTTS.Client.Avalonia.App/bin/Release/Publish'
+          $dir = Get-ChildItem -Path $publishRoot -Directory |
+            Where-Object { $_.Name -notlike '*_MSIX*' -and $_.Name -like 'Steam++_*' } |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $dir) {
+            $dir = Get-ChildItem -Path $publishRoot -Directory |
+              Where-Object { $_.Name -notlike '*_MSIX*' -and $_.Name -notlike 'native*' -and $_.Name -notlike '*.7z' } |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          }
           if (-not $dir) { throw 'publish output not found' }
           Write-Output "dir=$($dir.FullName)"
           "dir=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+          if (-not (Test-Path (Join-Path $dir.FullName 'Steam++.exe'))) { throw 'Steam++.exe not found in publish dir' }
+          if (-not (Test-Path (Join-Path $dir.FullName 'dotnet/shared'))) { throw 'bundled dotnet runtime not found in publish dir' }
           Get-ChildItem -LiteralPath $dir.FullName | Select-Object Name, Length | Format-Table -AutoSize
-
-      - name: Bundle portable .NET runtime
-        run: |
-          $dst = Join-Path "${{ steps.loc.outputs.dir }}" 'dotnet'
-          New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          $ver = (dotnet --list-runtimes | Where-Object { $_ -match 'Microsoft\.NETCore\.App\s+(\S+)' } |
-            ForEach-Object { $Matches[1] } | Select-Object -First 1)
-          if (-not $ver) { throw 'cannot detect .NET runtime version' }
-          Write-Output "runtime version: $ver"
-          $url = "https://builds.dotnet.microsoft.com/dotnet/Runtime/$ver/dotnet-runtime-$ver-win-x64.zip"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\runtime.zip"
-          Expand-Archive "$env:RUNNER_TEMP\runtime.zip" -DestinationPath $dst -Force
-          $aspUrl = "https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/$ver/aspnetcore-runtime-$ver-win-x64.zip"
-          try {
-            Invoke-WebRequest -Uri $aspUrl -OutFile "$env:RUNNER_TEMP\asp.zip"
-            Expand-Archive "$env:RUNNER_TEMP\asp.zip" -DestinationPath $dst -Force
-          } catch {
-            Write-Warning "aspnetcore runtime skipped: $_"
-          }
-          Get-ChildItem -LiteralPath $dst | Select-Object Name | Format-Table -AutoSize
 
       - name: Pack portable zip
         run: |
