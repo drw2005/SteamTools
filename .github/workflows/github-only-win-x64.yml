@@ -2,6 +2,7 @@ name: GitHub Only (win-x64)
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches:
       - github-only
@@ -11,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build portable win-x64 package
+    name: Build Win10+ portable package (SteamTools GitHub-only)
     runs-on: windows-2025
     defaults:
       run:
@@ -51,7 +52,7 @@ jobs:
       - name: Pack portable zip
         run: |
           $dir = "${{ steps.loc.outputs.dir }}"
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'SteamTools-GitHubOnly-win-x64.zip'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'SteamTools-GitHubOnly-Win10-1809+-x64-portable.zip'
           if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory($dir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
@@ -60,6 +61,52 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SteamTools-GitHubOnly-win-x64
-          path: SteamTools-GitHubOnly-win-x64.zip
+          name: SteamTools-GitHubOnly-Win10-1809-x64-portable
+          path: SteamTools-GitHubOnly-Win10-1809+-x64-portable.zip
+          if-no-files-found: error
+
+  build-win7:
+    name: Build Win7+ portable package (GitHubAccel)
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compile GitHubAccel (.NET Framework 4.x, x64)
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (-not (Test-Path -LiteralPath $csc)) { throw 'csc.exe (.NET Framework 4.x) not found on runner' }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'GitHubAccel'
+          $src = Join-Path $root 'src'
+          $outDir = Join-Path $root 'dist'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $out = Join-Path $outDir 'GitHubAccel.exe'
+          & $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ `
+            "-out:$out" "-win32manifest:$src\app.manifest" `
+            -r:System.dll -r:System.Core.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll `
+            "$src\Program.cs" "$src\HostsManager.cs" "$src\GitHubProxy.cs" "$src\SniParser.cs" "$src\DohResolver.cs"
+          if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path -LiteralPath $out)) { throw 'GitHubAccel.exe not produced' }
+          Copy-Item -LiteralPath (Join-Path $root 'README.txt') -Destination (Join-Path $outDir 'README.txt') -Force
+          Get-ChildItem -LiteralPath $outDir | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Pack Win7 portable zip
+        run: |
+          $outDir = Join-Path $env:GITHUB_WORKSPACE 'GitHubAccel\dist'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'GitHubAccel-Win7+-x64-portable.zip'
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($outDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          Get-Item -LiteralPath $zip | Select-Object FullName, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitHubAccel-Win7-x64-portable
+          path: GitHubAccel-Win7+-x64-portable.zip
           if-no-files-found: error

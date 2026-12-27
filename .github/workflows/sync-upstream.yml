@@ -1,0 +1,98 @@
+name: Sync upstream (GitHub acceleration) & build
+
+on:
+  schedule:
+    # 每天 UTC 20:17（北京时间 04:17）检查上游 BeyondDimension/SteamTools develop
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    name: Merge upstream/develop if GitHub-acceleration related files changed
+    runs-on: ubuntu-latest
+    outputs:
+      related: ${{ steps.check.outputs.related }}
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - name: Checkout github-only
+        uses: actions/checkout@v4
+        with:
+          ref: github-only
+          fetch-depth: 0
+
+      - name: Check upstream for GitHub-acceleration related changes
+        id: check
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/BeyondDimension/SteamTools.git || true
+          git fetch upstream develop --no-tags
+          if git merge-base --is-ancestor upstream/develop HEAD; then
+            echo "已是最新：上游 develop 没有新提交"
+            echo "related=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base=$(git merge-base HEAD upstream/develop)
+          echo "上游新提交："
+          git log --oneline --no-decorate "$base..upstream/develop" | head -40
+          git diff --name-only "$base" upstream/develop > "$RUNNER_TEMP/changed.txt"
+          echo "上游改动文件："
+          cat "$RUNNER_TEMP/changed.txt"
+          related=false
+          while IFS= read -r f; do
+            case "$f" in
+              src/BD.WTTS.Client.Plugins.Accelerator/*|\
+              src/BD.WTTS.Client.Plugins.Accelerator.ReverseProxy/*|\
+              src/BD.WTTS.Client/Services.Implementation/Net/HostsFileServiceImpl.cs|\
+              src/BD.WTTS.Client/Services/Implementation/Platform/*/*SystemProxy.cs)
+                related=true ;;
+            esac
+          done < "$RUNNER_TEMP/changed.txt"
+          echo "related=$related" >> "$GITHUB_OUTPUT"
+          if [ "$related" = "false" ]; then
+            echo "上游有更新，但不涉及 GitHub 加速相关文件，跳过合并"
+          fi
+
+      - name: Merge upstream and push
+        id: merge
+        if: steps.check.outputs.related == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge --no-edit upstream/develop; then
+            git push origin HEAD:github-only
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+            echo "合并成功，已推送到 github-only"
+          else
+            conflicts=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+            git merge --abort || true
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            echo "::error::上游合并冲突，需要人工处理：$conflicts"
+            body=$(cat <<EOF
+上游 BeyondDimension/SteamTools develop 有 GitHub 加速相关更新，但自动合并到 github-only 时发生冲突，需要人工处理。
+
+冲突文件：$conflicts
+
+处理方式：本地执行 git fetch upstream develop && git merge upstream/develop，解决冲突后 push 到 github-only 分支（push 后会自动重新构建 Win10+ 与 Win7+ 两个便携包）。
+EOF
+)
+            existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "上游合并冲突 in:title" --json number --jq '.[0].number // empty' || true)
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "${{ github.repository }}" --body "$(printf '%s\n\n%s' "$(date -u +%FT%TZ)" "$body")" || true
+            else
+              gh issue create --repo "${{ github.repository }}" --title "上游合并冲突：需要人工处理 github-only" --body "$body" || true
+            fi
+            exit 1
+          fi
+
+  build:
+    name: Build Win10+ and Win7+ portable packages
+    needs: sync
+    if: needs.sync.outputs.merged == 'true'
+    uses: ./.github/workflows/github-only-win-x64.yml

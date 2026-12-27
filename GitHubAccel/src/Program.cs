@@ -1,0 +1,218 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("GitHub 加速")]
+[assembly: AssemblyDescription("GitHub 专用本地加速（便携版）")]
+[assembly: AssemblyProduct("GitHubAccel")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+namespace GitHubAccel
+{
+    static class Program
+    {
+        /// <summary>需要写入 hosts 的 GitHub 相关域名。</summary>
+        public static readonly string[] Domains = new string[]
+        {
+            "github.com",
+            "www.github.com",
+            "api.github.com",
+            "gist.github.com",
+            "codeload.github.com",
+            "raw.githubusercontent.com",
+            "gist.githubusercontent.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github.githubassets.com",
+            "avatars.githubusercontent.com",
+            "camo.githubusercontent.com",
+            "user-images.githubusercontent.com",
+            "media.githubusercontent.com",
+            "private-user-images.githubusercontent.com",
+            "uploads.github.com",
+            "github.dev",
+            "github.io",
+            "www.github.io"
+        };
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            if (args != null && args.Length > 0 && string.Equals(args[0], "--clean", StringComparison.OrdinalIgnoreCase))
+            {
+                try { HostsManager.RemoveBlock(null); } catch { }
+                return;
+            }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new MainForm());
+        }
+    }
+
+    sealed class MainForm : Form
+    {
+        readonly GitHubProxy proxy;
+        Label lblStatus;
+        Label lblHint;
+        Button btnStart;
+        Button btnStop;
+        TextBox txtLog;
+        NotifyIcon tray;
+        bool running;
+        bool busy;
+
+        public MainForm()
+        {
+            proxy = new GitHubProxy(Log);
+
+            Text = "GitHub 加速（便携版）";
+            ClientSize = new Size(636, 404);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            Font = new Font("Microsoft YaHei", 9F);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            lblStatus = new Label();
+            lblStatus.SetBounds(16, 14, 600, 30);
+            lblStatus.Font = new Font("Microsoft YaHei", 12F, FontStyle.Bold);
+            lblStatus.Text = "状态：未启动";
+            lblStatus.ForeColor = Color.Firebrick;
+
+            btnStart = new Button();
+            btnStart.SetBounds(16, 54, 130, 36);
+            btnStart.Text = "启动加速";
+            btnStart.Click += delegate { StartAccel(); };
+
+            btnStop = new Button();
+            btnStop.SetBounds(156, 54, 130, 36);
+            btnStop.Text = "停止加速";
+            btnStop.Enabled = false;
+            btnStop.Click += delegate { StopAccel(true); };
+
+            lblHint = new Label();
+            lblHint.SetBounds(300, 58, 330, 30);
+            lblHint.Text = "仅加速 GitHub（" + Program.Domains.Length + " 个域名），不改系统代理";
+            lblHint.ForeColor = Color.DimGray;
+
+            txtLog = new TextBox();
+            txtLog.SetBounds(16, 104, 604, 284);
+            txtLog.Multiline = true;
+            txtLog.ReadOnly = true;
+            txtLog.ScrollBars = ScrollBars.Vertical;
+            txtLog.BackColor = Color.White;
+            txtLog.Font = new Font("Consolas", 9F);
+            txtLog.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+            Controls.Add(lblStatus);
+            Controls.Add(btnStart);
+            Controls.Add(btnStop);
+            Controls.Add(lblHint);
+            Controls.Add(txtLog);
+
+            // 托盘图标
+            tray = new NotifyIcon();
+            try { tray.Icon = Icon; } catch { tray.Icon = SystemIcons.Shield; }
+            tray.Text = "GitHub 加速";
+            ContextMenuStrip menu = new ContextMenuStrip();
+            ToolStripMenuItem miShow = new ToolStripMenuItem("显示窗口");
+            miShow.Click += delegate { ShowWindow(); };
+            ToolStripMenuItem miExit = new ToolStripMenuItem("退出");
+            miExit.Click += delegate { Close(); };
+            menu.Items.Add(miShow);
+            menu.Items.Add(miExit);
+            tray.ContextMenuStrip = menu;
+            tray.DoubleClick += delegate { ShowWindow(); };
+            tray.Visible = true;
+
+            FormClosing += delegate
+            {
+                if (running) StopAccel(false);
+                try { tray.Visible = false; tray.Dispose(); } catch { }
+            };
+
+            Shown += delegate
+            {
+                Log("就绪。点击「启动加速」后，会写入 hosts 并启动本地 443/80 转发。");
+                if (HostsManager.HasBlock())
+                {
+                    Log("检测到 hosts 中残留上次的加速条目，启动时会自动覆盖清理。");
+                }
+            };
+        }
+
+        void ShowWindow()
+        {
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        void StartAccel()
+        {
+            if (busy || running) return;
+            busy = true;
+            btnStart.Enabled = false;
+            try
+            {
+                Log("正在启动本地反代...");
+                proxy.Start();
+                HostsManager.Apply(Program.Domains, Log);
+                running = true;
+                lblStatus.Text = "状态：加速中";
+                lblStatus.ForeColor = Color.ForestGreen;
+                btnStop.Enabled = true;
+                Log("加速已开启。若浏览器开启「安全 DNS / DoH」可能绕过 hosts，请关闭后重试。");
+                try { tray.ShowBalloonTip(1500, "GitHub 加速", "加速已开启", ToolTipIcon.Info); } catch { }
+            }
+            catch (Exception ex)
+            {
+                Log("启动失败：" + ex.Message);
+                try { proxy.Stop(); } catch { }
+                try { HostsManager.RemoveBlock(null); } catch { }
+                running = false;
+                lblStatus.Text = "状态：未启动";
+                lblStatus.ForeColor = Color.Firebrick;
+                btnStart.Enabled = true;
+                MessageBox.Show(this, "启动失败：\r\n" + ex.Message + "\r\n\r\n请确认已以管理员身份运行，且 443 端口未被其他程序占用。", "GitHub 加速", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                busy = false;
+            }
+        }
+
+        void StopAccel(bool updateUi)
+        {
+            try { HostsManager.RemoveBlock(Log); } catch (Exception ex) { Log("恢复 hosts 失败：" + ex.Message); }
+            try { proxy.Stop(); } catch { }
+            running = false;
+            if (updateUi)
+            {
+                lblStatus.Text = "状态：未启动";
+                lblStatus.ForeColor = Color.Firebrick;
+                btnStart.Enabled = true;
+                btnStop.Enabled = false;
+                Log("加速已停止，hosts 已恢复。");
+            }
+        }
+
+        void Log(string msg)
+        {
+            if (txtLog == null) return;
+            try
+            {
+                if (InvokeRequired) { BeginInvoke(new Action<string>(Log), msg); return; }
+                string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + "\r\n";
+                if (txtLog.TextLength > 40000) txtLog.Text = "";
+                txtLog.AppendText(line);
+            }
+            catch { }
+        }
+    }
+}
