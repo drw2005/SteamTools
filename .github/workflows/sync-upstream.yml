@@ -74,14 +74,10 @@ jobs:
             git merge --abort || true
             echo "merged=false" >> "$GITHUB_OUTPUT"
             echo "::error::上游合并冲突，需要人工处理：$conflicts"
-            body=$(cat <<EOF
-上游 BeyondDimension/SteamTools develop 有 GitHub 加速相关更新，但自动合并到 github-only 时发生冲突，需要人工处理。
-
-冲突文件：$conflicts
-
-处理方式：本地执行 git fetch upstream develop && git merge upstream/develop，解决冲突后 push 到 github-only 分支（push 后会自动重新构建 Win10+ 与 Win7+ 两个便携包）。
-EOF
-)
+            body=$(printf '%s\n\n%s\n\n%s' \
+              "上游 BeyondDimension/SteamTools develop 有 GitHub 加速相关更新，但自动合并到 github-only 时发生冲突，需要人工处理。" \
+              "冲突文件：$conflicts" \
+              "处理方式：本地执行 git fetch upstream develop && git merge upstream/develop，解决冲突后 push 到 github-only 分支（push 后会自动重新构建 Win10+ 与 Win7+ 两个便携包）。")
             existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "上游合并冲突 in:title" --json number --jq '.[0].number // empty' || true)
             if [ -n "$existing" ]; then
               gh issue comment "$existing" --repo "${{ github.repository }}" --body "$(printf '%s\n\n%s' "$(date -u +%FT%TZ)" "$body")" || true
