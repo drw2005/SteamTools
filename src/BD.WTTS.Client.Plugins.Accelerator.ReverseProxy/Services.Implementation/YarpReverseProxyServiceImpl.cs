@@ -214,7 +214,8 @@ sealed partial class YarpReverseProxyServiceImpl : ReverseProxyServiceImpl, IRev
                 else
                 {
                     options.ListenHttpsReverseProxy();
-                    if (EnableHttpProxyToHttps)
+                    // Hosts 模式下总是监听 80：既用于 http -> https 跳转，也用于托管端证书的 CRL（吊销检查）。
+                    if (EnableHttpProxyToHttps || ProxyMode == ProxyMode.Hosts)
                         options.ListenHttpReverseProxy();
                 }
             });

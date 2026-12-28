@@ -49,7 +49,7 @@ partial class ProxyService
         string? proxyIp = ProxySettings.SystemProxyIp.Value;
         proxyMode = defaultProxyMode;
         bool isProxyGOG = ProxySettings.IsProxyGOG.Value;
-        bool enableHttpProxyToHttps = ProxySettings.EnableHttpProxyToHttps.Value;
+        bool enableHttpProxyToHttps = true; // 裁剪版 Hosts 模式固定监听 80：http 跳转 + 托管 CRL 供 schannel 校验吊销
         bool socks5ProxyEnable = ProxySettings.Socks5ProxyEnable.Value ||
             (OperatingSystem.IsAndroid() && // Android VPN 模式使用 tun2socks
                 ProxySettings.ProxyModeValue == ProxyMode.VPN);

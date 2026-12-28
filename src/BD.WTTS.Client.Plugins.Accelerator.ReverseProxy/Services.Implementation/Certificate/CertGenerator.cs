@@ -1,6 +1,7 @@
 // https://github.com/dotnetcore/FastGithub/blob/2.1.4/FastGithub.HttpServer/CertGenerator.cs
 
 using System.Formats.Asn1;
+using System.Numerics;
 using X509Certificate2 = System.Security.Cryptography.X509Certificates.X509Certificate2;
 
 // ReSharper disable once CheckNamespace
@@ -115,7 +116,8 @@ public static class CertGenerator
         IEnumerable<string>? extraDnsNames = default,
         DateTimeOffset? notBefore = default,
         DateTimeOffset? notAfter = default,
-        int rsaKeySizeInBits = 2048)
+        int rsaKeySizeInBits = 2048,
+        string? crlDistributionPoint = default)
     {
         using var rsa = RSA.Create(rsaKeySizeInBits);
         var request = new CertificateRequest(subjectName, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -150,6 +152,14 @@ public static class CertGenerator
 
         request.CertificateExtensions.Add(dnsBuilder.Build());
 
+        if (!string.IsNullOrEmpty(crlDistributionPoint))
+        {
+            // Windows schannel（curl / git for Windows / PowerShell）默认检查吊销：
+            // 证书没有 CRL 分发点时无法判断吊销，直接报 CRYPT_E_NO_REVOCATION_CHECK。
+            // 这里指向本机 80 端口托管的 CRL，让 schannel 能正常完成吊销校验。
+            request.CertificateExtensions.Add(BuildCrlDistributionPointExtension(crlDistributionPoint));
+        }
+
         var issuerNotBefore = new DateTimeOffset(issuerCertificate.NotBefore.ToUniversalTime(), TimeSpan.Zero);
         var issuerNotAfter = new DateTimeOffset(issuerCertificate.NotAfter.ToUniversalTime(), TimeSpan.Zero);
 
@@ -159,6 +169,43 @@ public static class CertGenerator
         var serialNumber = GeneratePositiveSerialNumber();
         using var certOnly = request.Create(issuerCertificate, effectiveNotBefore, effectiveNotAfter, serialNumber);
         return certOnly.CopyWithPrivateKey(rsa);
+    }
+
+    /// <summary>
+    /// 生成由根证书签名的空 CRL（DER 编码），供 schannel 做吊销检查。
+    /// </summary>
+    public static byte[] CreateCrl(
+        X509Certificate2 issuerCertificate,
+        DateTimeOffset thisUpdate,
+        DateTimeOffset nextUpdate,
+        BigInteger crlNumber)
+    {
+        var builder = new CertificateRevocationListBuilder();
+        return builder.Build(
+            issuerCertificate,
+            crlNumber,
+            nextUpdate,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1,
+            thisUpdate);
+    }
+
+    /// <summary>
+    /// 构造 CRL Distribution Points（2.5.29.31）扩展，只含一个 URI 类型的 fullName。
+    /// </summary>
+    internal static X509Extension BuildCrlDistributionPointExtension(string url)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.DER);
+        writer.PushSequence(); // CRLDistributionPoints ::= SEQUENCE OF DistributionPoint
+        writer.PushSequence(); // DistributionPoint ::= SEQUENCE
+        writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)); // distributionPoint [0] EXPLICIT
+        writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true)); // fullName [0] IMPLICIT SEQUENCE OF GeneralName
+        writer.WriteCharacterString(UniversalTagNumber.IA5String, url, new Asn1Tag(TagClass.ContextSpecific, 6)); // uniformResourceIdentifier [6]
+        writer.PopSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true));
+        writer.PopSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true));
+        writer.PopSequence();
+        writer.PopSequence();
+        return new X509Extension("2.5.29.31", writer.Encode(), critical: false);
     }
 
     internal static byte[] GeneratePositiveSerialNumber()

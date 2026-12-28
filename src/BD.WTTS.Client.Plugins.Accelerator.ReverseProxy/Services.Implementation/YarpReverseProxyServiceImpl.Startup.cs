@@ -39,6 +39,27 @@ partial class YarpReverseProxyServiceImpl
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static void StartupConfigure(IApplicationBuilder app)
     {
+        // 本机 80 端口托管 CRL：schannel（curl / git for Windows / PowerShell）校验 MITM 端证书吊销状态时来此下载。
+        app.Use(async (context, next) =>
+        {
+            if (string.Equals(context.Request.Path.Value, CertService.CrlPath, StringComparison.OrdinalIgnoreCase))
+            {
+                var crl = CertService.CrlDer;
+                if (crl == null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                context.Response.ContentType = "application/pkix-crl";
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.ContentLength = crl.Length;
+                await context.Response.Body.WriteAsync(crl, context.RequestAborted);
+                return;
+            }
+            await next(context);
+        });
+
         app.UseHttpLocalRequest();
 
         app.UseHttpProxyPac();

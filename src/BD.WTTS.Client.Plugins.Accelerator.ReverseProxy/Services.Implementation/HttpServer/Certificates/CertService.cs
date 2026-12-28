@@ -2,6 +2,7 @@
 
 // ReSharper disable once CheckNamespace
 using BD.Common.Columns;
+using System.Numerics;
 
 namespace BD.WTTS.Services.Implementation;
 
@@ -15,6 +16,15 @@ sealed class CertService : IDisposable
     readonly IReverseProxyConfig reverseProxyConfig;
     private X509Certificate2? caCert;
     private bool disposed;
+
+    /// <summary>本机 HTTP 监听端口上托管的 CRL 路径。</summary>
+    public const string CrlPath = "/SteamTools.crl";
+
+    /// <summary>端证书里 CRL 分发点指向的地址（本机 HTTP 监听端口，80 被占用时会自动换端口）。</summary>
+    public static string CrlUrl => "http://127.0.0.1:" + BD.WTTS.Models.Abstractions.IReverseProxyConfig.HttpPort + CrlPath;
+
+    /// <summary>当前根证书签名的空 CRL（DER），由 HTTP 中间件在 80 端口返回。</summary>
+    internal static volatile byte[]? CrlDer;
 
     ReverseProxyServiceImpl ReverseProxyService => reverseProxyConfig.Service;
 
@@ -63,6 +73,7 @@ sealed class CertService : IDisposable
                     caCert = ReverseProxyService.CertificateManager.LoadSigningCertificate()
                         ?? throw new InvalidOperationException("The accelerator root certificate has not been generated.");
                 }
+                EnsureCrl(caCert);
                 // 同一主机只签发一次。昂贵的 RSA 密钥生成在锁外完成，其他主机可同时握手。
                 var signingCa = caCert;
                 var now = DateTimeOffset.UtcNow;
@@ -98,7 +109,7 @@ sealed class CertService : IDisposable
         var subjectName = dnBuilder.Build();
 
         using var serverCert = CertGenerator.CreateEndCertificate(
-            signingCa, subjectName, GetDomains(), notBefore, notAfter);
+            signingCa, subjectName, GetDomains(), notBefore, notAfter, crlDistributionPoint: CrlUrl);
 
         // Linux can keep the leaf key entirely in memory; Windows SChannel and Apple Security need PKCS#12 re-import.
         var flags = OperatingSystem.IsLinux()
@@ -117,6 +128,24 @@ sealed class CertService : IDisposable
         finally
         {
             CryptographicOperations.ZeroMemory(pfx);
+        }
+    }
+
+    static void EnsureCrl(X509Certificate2 signingCa)
+    {
+        if (CrlDer != null)
+            return;
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var nextUpdate = new DateTimeOffset(signingCa.NotAfter.ToUniversalTime(), TimeSpan.Zero);
+            if (nextUpdate <= now)
+                nextUpdate = now.AddDays(1);
+            CrlDer = CertGenerator.CreateCrl(signingCa, now.AddHours(-1), nextUpdate, BigInteger.One);
+        }
+        catch
+        {
+            // 生成 CRL 失败不影响反向代理主流程，只是 schannel 客户端会无法校验吊销。
         }
     }
 
