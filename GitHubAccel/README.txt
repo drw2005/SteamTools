@@ -38,4 +38,4 @@ private-user-images.githubusercontent.com、uploads.github.com、github.dev、gi
 6. 本机访问 GitHub 时通时不通：程序会多 IP 重试并刷新解析缓存，但如果整个网络都不通，请稍后再试。
 
 【源码】
-随包附带完整 C# 源码（GitHubAccel 目录），用系统自带的 .NET Framework csc 即可编译，无第三方依赖。
+源码在仓库 GitHubAccel 目录（src/ 下 5 个 C# 文件 + assets/make_icon.py 图标生成脚本），用系统自带的 .NET Framework csc 即可编译（build.bat），无第三方依赖。

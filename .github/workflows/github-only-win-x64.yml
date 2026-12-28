@@ -87,7 +87,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           $out = Join-Path $outDir 'GitHubAccel.exe'
           & $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ `
-            "-out:$out" "-win32manifest:$src\app.manifest" `
+            "-out:$out" "-win32manifest:$src\app.manifest" "-win32icon:$root\assets\app.ico" `
             -r:System.dll -r:System.Core.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll `
             "$src\Program.cs" "$src\HostsManager.cs" "$src\GitHubProxy.cs" "$src\SniParser.cs" "$src\DohResolver.cs"
           if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
