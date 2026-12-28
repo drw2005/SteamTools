@@ -89,7 +89,7 @@ jobs:
           & $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ `
             "-out:$out" "-win32manifest:$src\app.manifest" "-win32icon:$root\assets\app.ico" `
             -r:System.dll -r:System.Core.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll `
-            "$src\Program.cs" "$src\HostsManager.cs" "$src\GitHubProxy.cs" "$src\SniParser.cs" "$src\DohResolver.cs"
+            "$src\Program.cs" "$src\HostsManager.cs" "$src\GitHubProxy.cs" "$src\SniParser.cs" "$src\DohResolver.cs" "$src\NetworkTest.cs"
           if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path -LiteralPath $out)) { throw 'GitHubAccel.exe not produced' }
           Copy-Item -LiteralPath (Join-Path $root 'README.txt') -Destination (Join-Path $outDir 'README.txt') -Force

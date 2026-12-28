@@ -10,6 +10,6 @@ if not exist dist mkdir dist
 "%CSC%" -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ ^
   "-out:dist\GitHubAccel.exe" "-win32manifest:src\app.manifest" "-win32icon:assets\app.ico" ^
   -r:System.dll -r:System.Core.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll ^
-  "src\Program.cs" "src\HostsManager.cs" "src\GitHubProxy.cs" "src\SniParser.cs" "src\DohResolver.cs"
+  "src\Program.cs" "src\HostsManager.cs" "src\GitHubProxy.cs" "src\SniParser.cs" "src\DohResolver.cs" "src\NetworkTest.cs"
 if errorlevel 1 exit /b 1
 echo 编译完成：dist\GitHubAccel.exe
