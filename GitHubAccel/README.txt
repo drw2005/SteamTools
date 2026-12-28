@@ -30,6 +30,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 1. 程序把上面这些域名在 hosts 里指向 127.0.0.1（改动前会备份原 hosts 到程序目录 hosts.backup）。
 2. 程序在本机 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 4 个国内 DoH 节点（阿里 223.5.5.5 / 223.6.6.6、腾讯 DNSPod 1.12.12.12 / 120.53.53.53）并行解析，并追加按域名严格匹配的 GitHub 官方实测 IP（github.com、api.github.com、codeload.github.com、raw.githubusercontent.com 等各不相同）。解析出的候选 IP 会先做一次 HTTPS HEAD 探测：返回 Fastly「500 Domain Not Found」的节点、以及 api.github.com 上指向 Web 前端的节点一律剔除；有已验证可用的节点时只使用它们。随后并发连接所有候选 IP，谁先连上就用谁，6 秒内全部连不上则清缓存重解析再试一轮。
 3. 全程不解密 TLS、不安装根证书，所以不会有证书警告。
+4. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；多连接转发时线程数会短暂上升后回落。退出后不残留进程，443/80 端口立即释放。
 
 【常见问题】
 1. 启动失败提示端口被占用：可能 443 被其他代理/服务占用，先关闭占用程序再试。

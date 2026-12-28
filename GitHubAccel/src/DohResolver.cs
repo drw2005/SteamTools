@@ -81,17 +81,50 @@ namespace GitHubAccel
                 delegate { return true; };
         }
 
-        public static List<IPAddress> Resolve(string host)
-        {
-            if (string.IsNullOrEmpty(host)) return new List<IPAddress>();
+        // 分段锁：同一域名同时只允许一个线程做解析，避免冷启动/缓存过期时多个并发连接各自开一批 DoH 与探测线程。
+        static readonly object[] resolveGates = CreateGates();
 
+        static object[] CreateGates()
+        {
+            object[] gates = new object[32];
+            for (int i = 0; i < gates.Length; i++) gates[i] = new object();
+            return gates;
+        }
+
+        static object GateFor(string host)
+        {
+            int h = 17;
+            for (int i = 0; i < host.Length; i++)
+                unchecked { h = h * 31 + char.ToLowerInvariant(host[i]); }
+            return resolveGates[(h & 0x7fffffff) % resolveGates.Length];
+        }
+
+        static List<IPAddress> TryGetCached(string host)
+        {
             lock (cacheLock)
             {
                 Entry e;
                 if (cache.TryGetValue(host, out e) && DateTime.UtcNow < e.ExpireUtc && e.Ips.Count > 0)
                     return new List<IPAddress>(e.Ips);
             }
+            return null;
+        }
 
+        public static List<IPAddress> Resolve(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return new List<IPAddress>();
+            List<IPAddress> hit = TryGetCached(host);
+            if (hit != null) return hit;
+            lock (GateFor(host))
+            {
+                hit = TryGetCached(host);
+                if (hit != null) return hit;
+                return ResolveCore(host);
+            }
+        }
+
+        static List<IPAddress> ResolveCore(string host)
+        {
             List<IPAddress> dohIps = QueryParallel(host);
             List<IPAddress> ips = new List<IPAddress>();
             AddUnique(ips, dohIps);
