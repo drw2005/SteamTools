@@ -90,6 +90,7 @@ namespace GitHubAccel
         TextBox txtLog;
 
         // Tab 2：网络检测
+        Label lblNetHint;
         Button btnNetTest;
         ListView lvNet;
         bool netTesting;
@@ -311,7 +312,7 @@ namespace GitHubAccel
             tab2 = new TabPage("网络检测");
             tab2.BackColor = Color.White;
 
-            Label lblNetHint = new Label();
+            lblNetHint = new Label();
             lblNetHint.ForeColor = SubtleGray;
             lblNetHint.Text = "先点右上角「启动加速」，再点右侧「开始检测」。";
 
