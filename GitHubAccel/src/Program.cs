@@ -591,6 +591,35 @@ namespace GitHubAccel
             return logFilePath;
         }
 
+        static bool logEncodingChecked;
+
+        /// <summary>旧版日志是 UTF-8 无 BOM，Win7 记事本打开会乱码；发现后改名保存，新日志统一用系统默认编码（GBK）。</summary>
+        static void EnsureLogEncoding()
+        {
+            if (logEncodingChecked) return;
+            logEncodingChecked = true;
+            try
+            {
+                string p = LogFilePath();
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) return;
+                FileInfo fi = new FileInfo(p);
+                if (fi.Length <= 0) return;
+                byte[] head = new byte[3];
+                using (FileStream fs = File.OpenRead(p))
+                {
+                    fs.Read(head, 0, 3);
+                }
+                bool hasBom = head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF;
+                if (!hasBom)
+                {
+                    string old = p + ".utf8old";
+                    try { if (File.Exists(old)) File.Delete(old); } catch { }
+                    try { File.Move(p, old); } catch { }
+                }
+            }
+            catch { }
+        }
+
         static void AppendToLogFile(string line)
         {
             try
@@ -601,6 +630,7 @@ namespace GitHubAccel
                 {
                     try
                     {
+                        EnsureLogEncoding();
                         // 超过 512KB 滚动一次，避免日志无限增长
                         FileInfo fi = new FileInfo(p);
                         if (fi.Exists && fi.Length > 512 * 1024)
@@ -609,7 +639,7 @@ namespace GitHubAccel
                             try { if (File.Exists(old)) File.Delete(old); } catch { }
                             try { File.Move(p, old); } catch { }
                         }
-                        File.AppendAllText(p, line);
+                        File.AppendAllText(p, line, Encoding.Default);
                     }
                     catch { }
                 }
