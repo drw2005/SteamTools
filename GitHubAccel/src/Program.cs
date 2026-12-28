@@ -71,6 +71,7 @@ namespace GitHubAccel
         bool busy;
         bool exiting;
         bool trayTipShown;
+        bool hiding;
 
         public MainForm()
         {
@@ -152,7 +153,7 @@ namespace GitHubAccel
             // 点最小化按钮时也隐藏到右下角托盘
             Resize += delegate
             {
-                if (!exiting && Visible && WindowState == FormWindowState.Minimized)
+                if (!exiting && !hiding && Visible && WindowState == FormWindowState.Minimized)
                 {
                     HideToTray();
                 }
@@ -171,16 +172,33 @@ namespace GitHubAccel
 
         void ShowWindow()
         {
-            if (WindowState == FormWindowState.Minimized)
-                WindowState = FormWindowState.Normal;
+            if (exiting) return;
+            // 先 Show 再恢复 Normal：如果窗体是在最小化状态下被隐藏的，
+            // 只改 WindowState 再 Show 不可靠，Win7 下会按"最小化"恢复，只出现任务栏按钮、窗口不弹出。
             Show();
+            if (WindowState != FormWindowState.Normal)
+                WindowState = FormWindowState.Normal;
             Activate();
             BringToFront();
+            // 从托盘恢复时前台窗口权限受限，短暂置顶一次确保窗口真正弹到最前
+            try { TopMost = true; TopMost = false; } catch { }
         }
 
         void HideToTray()
         {
-            Hide();
+            if (hiding || exiting) return;
+            hiding = true;
+            try
+            {
+                // 隐藏前把最小化状态复位，不要带着 Minimized 状态进托盘
+                if (WindowState == FormWindowState.Minimized)
+                    WindowState = FormWindowState.Normal;
+                Hide();
+            }
+            finally
+            {
+                hiding = false;
+            }
             if (trayTipShown) return;
             trayTipShown = true;
             try
