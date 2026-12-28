@@ -65,6 +65,7 @@ namespace GitHubAccel
         static readonly Dictionary<string, Entry> cache =
             new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         static readonly object cacheLock = new object();
+        static readonly HashSet<string> refreshing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         static DohResolver()
         {
@@ -73,6 +74,8 @@ namespace GitHubAccel
                 // TLS 1.2；Win7 需要系统已启用 TLS1.2（KB3140245 / 安装 .NET 4.5+）
                 ServicePointManager.SecurityProtocol =
                     (SecurityProtocolType)((int)SecurityProtocolType.Tls11 | 3072);
+                ServicePointManager.Expect100Continue = false;
+                ServicePointManager.DefaultConnectionLimit = 64;
             }
             catch { }
             // DoH 使用固定 IP 访问，证书 CN 可能与 IP 不匹配，这里放行校验。
@@ -99,15 +102,52 @@ namespace GitHubAccel
             return resolveGates[(h & 0x7fffffff) % resolveGates.Length];
         }
 
+        /// <summary>
+        /// 取缓存：有旧结果就先返回旧结果（即使已过期），过期时在后台异步刷新，
+        /// 避免缓存到期那一刻的请求同步等待 DoH + 探测而卡住几秒。
+        /// </summary>
         static List<IPAddress> TryGetCached(string host)
         {
             lock (cacheLock)
             {
                 Entry e;
-                if (cache.TryGetValue(host, out e) && DateTime.UtcNow < e.ExpireUtc && e.Ips.Count > 0)
+                if (cache.TryGetValue(host, out e) && e.Ips.Count > 0)
+                {
+                    if (DateTime.UtcNow >= e.ExpireUtc)
+                        StartRefreshLocked(host);
                     return new List<IPAddress>(e.Ips);
+                }
             }
             return null;
+        }
+
+        /// <summary>在持有 cacheLock 时调用：启动后台刷新线程（同一域名只允许一个刷新在跑）。</summary>
+        static void StartRefreshLocked(string host)
+        {
+            if (refreshing.Contains(host)) return;
+            refreshing.Add(host);
+            string h = host;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    lock (GateFor(h))
+                    {
+                        Entry old;
+                        lock (cacheLock) { cache.TryGetValue(h, out old); }
+                        if (old != null && old.Ips.Count > 0 && DateTime.UtcNow < old.ExpireUtc)
+                            return; // 已经被别的线程刷新过
+                        ResolveCore(h, old);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    lock (cacheLock) { refreshing.Remove(h); }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
         }
 
         public static List<IPAddress> Resolve(string host)
@@ -119,11 +159,74 @@ namespace GitHubAccel
             {
                 hit = TryGetCached(host);
                 if (hit != null) return hit;
-                return ResolveCore(host);
+                return ResolveCore(host, null);
             }
         }
 
-        static List<IPAddress> ResolveCore(string host)
+        /// <summary>
+        /// 后台预热：启动加速后提前解析所有加速域名，第一次点开页面时直接命中缓存，不再现场等 DoH/探测。
+        /// </summary>
+        public static void Prewarm(string[] hosts)
+        {
+            if (hosts == null || hosts.Length == 0) return;
+            List<string> todo = new List<string>();
+            lock (cacheLock)
+            {
+                for (int i = 0; i < hosts.Length; i++)
+                {
+                    string h = hosts[i];
+                    if (string.IsNullOrEmpty(h)) continue;
+                    Entry e;
+                    if (!cache.TryGetValue(h, out e) || e.Ips.Count == 0 || DateTime.UtcNow >= e.ExpireUtc)
+                    {
+                        if (!ContainsHost(todo, h)) todo.Add(h);
+                    }
+                }
+            }
+            if (todo.Count == 0) return;
+            LogLine("后台预热解析 " + todo.Count + " 个域名（不阻塞界面和浏览）");
+            int next = -1;
+            int workers = Math.Min(4, todo.Count);
+            for (int w = 0; w < workers; w++)
+            {
+                Thread t = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        int idx = Interlocked.Increment(ref next);
+                        if (idx >= todo.Count) break;
+                        string h = todo[idx];
+                        try
+                        {
+                            lock (GateFor(h))
+                            {
+                                Entry old;
+                                bool fresh = false;
+                                lock (cacheLock)
+                                {
+                                    Entry e;
+                                    fresh = cache.TryGetValue(h, out e) && e.Ips.Count > 0 && DateTime.UtcNow < e.ExpireUtc;
+                                    cache.TryGetValue(h, out old);
+                                }
+                                if (!fresh) ResolveCore(h, old);
+                            }
+                        }
+                        catch { }
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+        }
+
+        static bool ContainsHost(List<string> list, string host)
+        {
+            for (int i = 0; i < list.Count; i++)
+                if (string.Equals(list[i], host, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        static List<IPAddress> ResolveCore(string host, Entry previous)
         {
             List<IPAddress> dohIps = QueryParallel(host);
             List<IPAddress> ips = new List<IPAddress>();
@@ -155,6 +258,20 @@ namespace GitHubAccel
                 ips = Validate(host, ips, rejected, out unknownCount);
             }
 
+            // 刷新失败时保留上次可用结果，短时间后重试，避免把可用缓存覆盖成空
+            if (ips.Count == 0 && previous != null && previous.Ips.Count > 0)
+            {
+                LogLine("刷新解析失败，沿用上次结果：" + host + " -> " + FormatIps(previous.Ips));
+                lock (cacheLock)
+                {
+                    Entry keep = new Entry();
+                    keep.Ips = new List<IPAddress>(previous.Ips);
+                    keep.ExpireUtc = DateTime.UtcNow.AddSeconds(30);
+                    cache[host] = keep;
+                }
+                return new List<IPAddress>(previous.Ips);
+            }
+
             LogLine("DNS 解析：" + host + " -> " + FormatIps(ips)
                 + "（DoH " + dohCount + " 个，种子 " + seeds.Length + " 个"
                 + (rejected.Count > 0 ? "，剔除 " + rejected.Count + " 个错误节点：" + FormatIps(rejected) : "") + "）");
@@ -163,13 +280,42 @@ namespace GitHubAccel
             {
                 Entry ne = new Entry();
                 ne.Ips = new List<IPAddress>(ips);
-                ne.ExpireUtc = DateTime.UtcNow.AddSeconds(ips.Count > 0 ? 300 : 20);
+                // 正结果缓存 30 分钟（到期后台刷新，不阻塞请求）；失败结果 20 秒后重试
+                ne.ExpireUtc = DateTime.UtcNow.AddSeconds(ips.Count > 0 ? 1800 : 20);
                 cache[host] = ne;
             }
             return ips;
         }
 
-        /// <summary>清空缓存（重试/手动刷新时用）</summary>
+        /// <summary>只清除指定域名的缓存（重试时用，避免一个域名失败把其他域名的缓存也清掉）。</summary>
+        public static void Invalidate(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return;
+            lock (cacheLock) { cache.Remove(host); }
+        }
+
+        /// <summary>记录实际连接成功的 IP，把它挪到候选列表最前面，下次优先使用。</summary>
+        public static void RecordSuccess(string host, IPAddress ip)
+        {
+            if (string.IsNullOrEmpty(host) || ip == null) return;
+            lock (cacheLock)
+            {
+                Entry e;
+                if (!cache.TryGetValue(host, out e) || e.Ips == null || e.Ips.Count == 0) return;
+                int idx = -1;
+                for (int i = 0; i < e.Ips.Count; i++)
+                {
+                    if (e.Ips[i].Equals(ip)) { idx = i; break; }
+                }
+                if (idx > 0)
+                {
+                    e.Ips.RemoveAt(idx);
+                    e.Ips.Insert(0, ip);
+                }
+            }
+        }
+
+        /// <summary>清空全部缓存（保留给手动刷新场景）。</summary>
         public static void ClearCache()
         {
             lock (cacheLock) { cache.Clear(); }
@@ -261,36 +407,46 @@ namespace GitHubAccel
         /// </summary>
         static List<IPAddress> Validate(string host, List<IPAddress> ips, List<IPAddress> rejected, out int unknownCount)
         {
-            int[] results = new int[ips.Count];
-            for (int i = 0; i < results.Length; i++) results[i] = 1;
-            Thread[] threads = new Thread[ips.Count];
-            for (int i = 0; i < ips.Count; i++)
+            int count = ips.Count;
+            int[] results = new int[count];
+            for (int i = 0; i < count; i++) results[i] = 1;
+            object gate = new object();
+            int done = 0;
+            ManualResetEvent firstGood = new ManualResetEvent(false);
+            ManualResetEvent allDone = new ManualResetEvent(false);
+            for (int i = 0; i < count; i++)
             {
                 int idx = i;
                 Thread t = new Thread(delegate()
                 {
-                    try { results[idx] = ProbeServer(ips[idx], host); }
-                    catch { results[idx] = 1; }
+                    int r;
+                    try { r = ProbeServer(ips[idx], host); }
+                    catch { r = 1; }
+                    lock (gate)
+                    {
+                        results[idx] = r;
+                        done++;
+                        if (r == 0) { try { firstGood.Set(); } catch { } }
+                        if (done >= count) { try { allDone.Set(); } catch { } }
+                    }
                 });
                 t.IsBackground = true;
-                threads[i] = t;
                 t.Start();
             }
-            DateTime deadline = DateTime.UtcNow.AddMilliseconds(3500);
-            for (int i = 0; i < threads.Length; i++)
-            {
-                int remain = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
-                if (remain < 1) remain = 1;
-                try { threads[i].Join(remain); } catch { }
-            }
+            // 一旦探测到第一个可用节点，最多再等 250ms 收集其他节点就返回，不再等慢节点拖满 3.5 秒
+            WaitHandle.WaitAny(new WaitHandle[] { firstGood, allDone }, 3200);
+            if (firstGood.WaitOne(0)) allDone.WaitOne(250);
 
             List<IPAddress> good = new List<IPAddress>();
             List<IPAddress> unknown = new List<IPAddress>();
-            for (int i = 0; i < ips.Count; i++)
+            lock (gate)
             {
-                if (results[i] == 0) good.Add(ips[i]);
-                else if (results[i] == 2) rejected.Add(ips[i]);
-                else unknown.Add(ips[i]);
+                for (int i = 0; i < count; i++)
+                {
+                    if (results[i] == 0) good.Add(ips[i]);
+                    else if (results[i] == 2) rejected.Add(ips[i]);
+                    else unknown.Add(ips[i]);
+                }
             }
             unknownCount = unknown.Count;
             if (good.Count > 0) return good;
@@ -305,10 +461,10 @@ namespace GitHubAccel
             {
                 c = new TcpClient(ip.AddressFamily);
                 IAsyncResult ar = c.BeginConnect(ip, 443, null, null);
-                if (!ar.AsyncWaitHandle.WaitOne(2500, false)) return 1;
+                if (!ar.AsyncWaitHandle.WaitOne(2000, false)) return 1;
                 c.EndConnect(ar);
-                c.ReceiveTimeout = 2500;
-                c.SendTimeout = 2500;
+                c.ReceiveTimeout = 2000;
+                c.SendTimeout = 2000;
 
                 using (SslStream ssl = new SslStream(c.GetStream(), false, delegate { return true; }))
                 {
@@ -401,25 +557,25 @@ namespace GitHubAccel
                 t.Start();
             }
 
-            // 等所有国内节点最多 2.5 秒；只要已有结果且至少 2 个节点返回，再宽限 300ms 收集其余
+            // 任一节点返回即可，最多再等 120ms 收集其他节点；总等待上限 2 秒
             DateTime start = DateTime.UtcNow;
-            while ((DateTime.UtcNow - start).TotalMilliseconds < 2500)
+            while ((DateTime.UtcNow - start).TotalMilliseconds < 2000)
             {
                 int doneNow, resCount;
                 lock (gate) { doneNow = done; resCount = results.Count; }
                 if (doneNow >= Providers.Length) break;
-                if (doneNow >= 2 && resCount > 0) break;
-                Thread.Sleep(25);
+                if (resCount > 0) break;
+                Thread.Sleep(15);
             }
             if (results.Count > 0)
             {
-                DateTime extra = DateTime.UtcNow.AddMilliseconds(300);
+                DateTime extra = DateTime.UtcNow.AddMilliseconds(120);
                 while (DateTime.UtcNow < extra)
                 {
                     int doneCount2;
                     lock (gate) { doneCount2 = done; }
                     if (doneCount2 >= Providers.Length) break;
-                    Thread.Sleep(20);
+                    Thread.Sleep(15);
                 }
             }
             lock (gate) { return new List<IPAddress>(results); }
@@ -439,8 +595,9 @@ namespace GitHubAccel
             {
                 string url = string.Format(fmt, Uri.EscapeDataString(host));
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Timeout = 2500;
-                req.ReadWriteTimeout = 2500;
+                req.Timeout = 2000;
+                req.ReadWriteTimeout = 2000;
+                req.Proxy = null; // 直连 DoH 节点，避免走系统代理或自动检测拖慢
                 req.UserAgent = "GitHubAccel/1.0";
                 req.KeepAlive = false;
                 if (url.IndexOf("/dns-query", StringComparison.OrdinalIgnoreCase) >= 0)

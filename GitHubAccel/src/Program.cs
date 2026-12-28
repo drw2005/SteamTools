@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Net;
 using System.Reflection;
@@ -57,6 +58,8 @@ namespace GitHubAccel
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // 解析/探测/转发里有阻塞等待，提高线程池最小线程数，避免浏览器并发连接把线程池占满造成整页卡顿
+            try { System.Threading.ThreadPool.SetMinThreads(64, 64); } catch { }
             Application.Run(new MainForm());
         }
     }
@@ -77,7 +80,7 @@ namespace GitHubAccel
         // 顶部状态区
         Label lblStatus;
         Label lblSub;
-        Button btnToggle;
+        SoftButton btnToggle;
         Button btnLog;
         Button btnHosts;
 
@@ -205,20 +208,20 @@ namespace GitHubAccel
             lblSub.ForeColor = SubtleGray;
             lblSub.BackColor = Color.Transparent;
 
-            btnToggle = new Button();
+            btnToggle = new SoftButton(AccentBlue, TopBack);
             btnToggle.Text = "启动加速";
             btnToggle.Font = new Font("Microsoft YaHei", 11F, FontStyle.Bold);
-            btnToggle.FlatStyle = FlatStyle.Flat;
-            btnToggle.FlatAppearance.BorderSize = 0;
-            btnToggle.BackColor = AccentBlue;
             btnToggle.ForeColor = Color.White;
             btnToggle.Cursor = Cursors.Hand;
             btnToggle.Click += delegate { ToggleAccel(); };
 
             btnLog = new Button();
             btnLog.Text = "打开日志";
+            btnLog.Font = new Font("Microsoft YaHei", 9F);
             btnLog.FlatStyle = FlatStyle.Flat;
             btnLog.FlatAppearance.BorderSize = 0;
+            btnLog.FlatAppearance.MouseOverBackColor = Color.FromArgb(232, 240, 250);
+            btnLog.FlatAppearance.MouseDownBackColor = Color.FromArgb(220, 234, 248);
             btnLog.BackColor = TopBack;
             btnLog.ForeColor = AccentBlue;
             btnLog.Cursor = Cursors.Hand;
@@ -227,8 +230,11 @@ namespace GitHubAccel
 
             btnHosts = new Button();
             btnHosts.Text = "查看 hosts";
+            btnHosts.Font = new Font("Microsoft YaHei", 9F);
             btnHosts.FlatStyle = FlatStyle.Flat;
             btnHosts.FlatAppearance.BorderSize = 0;
+            btnHosts.FlatAppearance.MouseOverBackColor = Color.FromArgb(232, 240, 250);
+            btnHosts.FlatAppearance.MouseDownBackColor = Color.FromArgb(220, 234, 248);
             btnHosts.BackColor = TopBack;
             btnHosts.ForeColor = AccentBlue;
             btnHosts.Cursor = Cursors.Hand;
@@ -256,11 +262,34 @@ namespace GitHubAccel
         {
             int w = pnlTop.ClientSize.Width;
             if (w <= 0) return;
-            lblStatus.SetBounds(20, 12, Math.Max(80, w - 240), 34);
-            lblSub.SetBounds(22, 52, Math.Max(80, w - 240), 22);
-            btnToggle.SetBounds(w - 190, 20, 166, 44);
-            btnLog.SetBounds(w - 190, 66, 80, 22);
-            btnHosts.SetBounds(w - 104, 66, 80, 22);
+            int right = w - 24;
+
+            // 按文字实际像素宽度排布链接，避免高 DPI / 字体放大时「查看 hosts」被裁成「查看」
+            Size sLog = TextRenderer.MeasureText(btnLog.Text, btnLog.Font, new Size(1000, 100),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            Size sHosts = TextRenderer.MeasureText(btnHosts.Text, btnHosts.Font, new Size(1000, 100),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            int linkH = Math.Max(22, Math.Max(sLog.Height, sHosts.Height) + 6);
+            int gap = 8;
+            int wLog = sLog.Width + 14;
+            int wHosts = sHosts.Width + 14;
+            int yLinks = 66;
+
+            int btnW = 166, btnH = 44;
+            int btnLeft = right - btnW;
+            btnToggle.SetBounds(btnLeft, 18, btnW, btnH);
+
+            int hostsLeft = right - wHosts;
+            btnHosts.SetBounds(hostsLeft, yLinks, wHosts, linkH);
+            btnLog.SetBounds(hostsLeft - gap - wLog, yLinks, wLog, linkH);
+
+            // 顶部面板高度随链接文字高度自适应，保证底部留白
+            int needH = Math.Max(92, yLinks + linkH + 8);
+            if (pnlTop.Height != needH) pnlTop.Height = needH;
+
+            int leftLimit = Math.Min(btnLeft, btnLog.Left) - 22;
+            lblStatus.SetBounds(20, 12, Math.Max(80, leftLimit - 20), 34);
+            lblSub.SetBounds(22, 50, Math.Max(80, leftLimit - 22), 22);
         }
 
         void BuildTabs()
@@ -318,8 +347,10 @@ namespace GitHubAccel
 
             btnNetTest = new Button();
             btnNetTest.Text = "开始检测";
+            btnNetTest.Font = new Font("Microsoft YaHei", 9F);
             btnNetTest.FlatStyle = FlatStyle.Flat;
             btnNetTest.FlatAppearance.BorderColor = Color.FromArgb(200, 200, 200);
+            btnNetTest.FlatAppearance.MouseOverBackColor = Color.FromArgb(240, 246, 252);
             btnNetTest.BackColor = Color.White;
             btnNetTest.Cursor = Cursors.Hand;
             btnNetTest.Click += delegate { RunNetworkTest(); };
@@ -359,9 +390,14 @@ namespace GitHubAccel
         {
             int w = tab2.ClientSize.Width, h = tab2.ClientSize.Height;
             if (w <= 0 || h <= 0) return;
-            lblNetHint.SetBounds(14, 13, Math.Max(80, w - 150), 20);
-            btnNetTest.SetBounds(Math.Max(14 + 120, w - 96 - 12), 6, 96, 30);
-            lvNet.SetBounds(14, 44, Math.Max(200, w - 28), Math.Max(80, h - 44 - 10));
+            Size bs = TextRenderer.MeasureText("重新检测", btnNetTest.Font, new Size(1000, 100),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            int bw = Math.Max(96, bs.Width + 26);
+            int bh = Math.Max(30, bs.Height + 12);
+            lblNetHint.SetBounds(14, 13, Math.Max(80, w - bw - 40), 20);
+            btnNetTest.SetBounds(Math.Max(14 + 120, w - bw - 12), 6, bw, bh);
+            int listTop = Math.Max(44, 6 + bh + 8);
+            lvNet.SetBounds(14, listTop, Math.Max(200, w - 28), Math.Max(80, h - listTop - 10));
         }
 
         void BuildTray()
@@ -423,7 +459,7 @@ namespace GitHubAccel
                 lblStatus.Text = "● 加速中";
                 lblStatus.ForeColor = OkGreen;
                 btnToggle.Text = "停止加速";
-                btnToggle.BackColor = StopRed;
+                btnToggle.BaseColor = StopRed;
                 miToggle.Text = "停止加速";
                 Text = "GitHub 加速（便携版） - 加速中";
             }
@@ -432,7 +468,7 @@ namespace GitHubAccel
                 lblStatus.Text = "● 未启动";
                 lblStatus.ForeColor = FailRed;
                 btnToggle.Text = "启动加速";
-                btnToggle.BackColor = AccentBlue;
+                btnToggle.BaseColor = AccentBlue;
                 miToggle.Text = "启动加速";
                 Text = "GitHub 加速（便携版） - 未启动";
             }
@@ -512,6 +548,8 @@ namespace GitHubAccel
                     bindIps.Add(IPAddress.Parse(HostsManager.LoopbackIp(i)));
                 proxy.Start(bindIps);
                 HostsManager.Apply(Program.Domains, Log);
+                // 后台预热解析全部加速域名，第一次打开页面不再现场等 DoH/探测
+                try { DohResolver.Prewarm(Program.Domains); } catch { }
                 running = true;
                 busy = false;
                 startTime = DateTime.Now;
@@ -689,6 +727,127 @@ namespace GitHubAccel
                 txtLog.AppendText(line);
             }
             catch { }
+        }
+    }
+
+    /// <summary>
+    /// 圆角半透明主按钮：背景用带透明度的强调色叠在面板底色上（顶部略深、底部略浅），
+    /// 带悬停/按下反馈，替代 WinForms 默认的纯色方块按钮。
+    /// </summary>
+    sealed class SoftButton : Button
+    {
+        Color baseColor;
+        Color panelBack;
+        bool hover;
+        bool pressed;
+
+        public SoftButton(Color baseColor, Color panelBack)
+        {
+            this.baseColor = baseColor;
+            this.panelBack = panelBack;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            BackColor = panelBack;
+            ForeColor = Color.White;
+            Cursor = Cursors.Hand;
+        }
+
+        public Color BaseColor
+        {
+            get { return baseColor; }
+            set { baseColor = value; Invalidate(); }
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hover = false;
+            pressed = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                pressed = true;
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            pressed = false;
+            Invalidate();
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(panelBack))
+                g.FillRectangle(bg, ClientRectangle);
+
+            Rectangle r = new Rectangle(1, 1, Width - 3, Height - 3);
+            if (r.Width <= 2 || r.Height <= 2) return;
+
+            int topAlpha, bottomAlpha;
+            if (!Enabled) { topAlpha = 90; bottomAlpha = 75; }
+            else if (pressed) { topAlpha = 255; bottomAlpha = 245; }
+            else if (hover) { topAlpha = 242; bottomAlpha = 222; }
+            else { topAlpha = 218; bottomAlpha = 196; }
+
+            using (GraphicsPath path = RoundRect(r, 9))
+            {
+                using (LinearGradientBrush lb = new LinearGradientBrush(
+                    r,
+                    Color.FromArgb(topAlpha, baseColor),
+                    Color.FromArgb(bottomAlpha, baseColor),
+                    90f))
+                {
+                    g.FillPath(lb, path);
+                }
+                using (Pen border = new Pen(Color.FromArgb(Enabled ? 90 : 45, baseColor), 1f))
+                {
+                    g.DrawPath(border, path);
+                }
+            }
+
+            Color textColor = Enabled ? Color.White : Color.FromArgb(235, 235, 235);
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, textColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        static GraphicsPath RoundRect(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            if (d <= 0) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
         }
     }
 }

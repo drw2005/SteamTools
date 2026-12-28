@@ -317,8 +317,9 @@ namespace GitHubAccel
             {
                 if (attempt == 1)
                 {
-                    DohResolver.ClearCache();
-                    Log("重试：清空解析缓存后重新解析 " + host);
+                    // 只清该域名的缓存，不能清全部（否则一个域名失败会让所有域名重新解析，页面整页卡几秒）
+                    DohResolver.Invalidate(host);
+                    Log("重试：清除 " + host + " 的解析缓存后重新解析");
                 }
                 List<IPAddress> ips = DohResolver.Resolve(host);
                 if (ips.Count == 0)
@@ -332,15 +333,13 @@ namespace GitHubAccel
                 TcpClient c = ConnectRace(candidates, port, 6000);
                 if (c != null)
                 {
-                    if (attempt == 1)
+                    try
                     {
-                        try
-                        {
-                            IPEndPoint ep = (IPEndPoint)c.Client.RemoteEndPoint;
-                            Log("重试连接成功：" + host + " -> " + ep.Address);
-                        }
-                        catch { }
+                        IPEndPoint ep = (IPEndPoint)c.Client.RemoteEndPoint;
+                        DohResolver.RecordSuccess(host, ep.Address);
+                        if (attempt == 1) Log("重试连接成功：" + host + " -> " + ep.Address);
                     }
+                    catch { }
                     return c;
                 }
                 tried = FormatIps(candidates);
