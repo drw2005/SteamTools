@@ -18,17 +18,18 @@ GitHub 加速（便携版）— 使用说明
 5. 不用时在托盘图标上右键选「退出」（或点「停止加速」），会自动停止转发并恢复 hosts。
 
 【加速了哪些域名】
-github.com、www.github.com、api.github.com、gist.github.com、codeload.github.com、
+github.com、www.github.com、api.github.com、gist.github.com、codeload.github.com、uploads.github.com、
 raw.githubusercontent.com、gist.githubusercontent.com、objects.githubusercontent.com、
 release-assets.githubusercontent.com、github.githubassets.com、avatars.githubusercontent.com、
 camo.githubusercontent.com、user-images.githubusercontent.com、media.githubusercontent.com、
-private-user-images.githubusercontent.com、uploads.github.com、github.dev、github.io、www.github.io
-（共 19 个，不修改系统代理，不影响其他网站）
+private-user-images.githubusercontent.com、pkg-containers.githubusercontent.com、docs.github.com、
+support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
+（共 23 个，不修改系统代理，不影响其他网站）
 
 【工作原理（简述）】
 1. 程序把上面这些域名在 hosts 里指向 127.0.0.1（改动前会备份原 hosts 到程序目录 hosts.backup）。
-2. 程序在本机 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 DoH（阿里/腾讯 DNSPod/Cloudflare/Google 多源并行解析，失败回退系统 DNS）拿到 GitHub 的真实 IP，再原样转发加密流量。
-3. 全程不解密 TLS、不安装根证书，所以不会有证书警告；遇到某个 IP 不通会自动换下一个并重试。
+2. 程序在本机 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 DoH（阿里/腾讯 DNSPod 为主，Cloudflare/Google 补充）多源并行解析，并加入实测可用的 GitHub 官方 IP 作为兜底；解析出的候选 IP 会先做一次 HTTPS HEAD 探测，凡被 Fastly 以「500 Domain Not Found」拒绝的错误节点一律剔除。随后并发连接所有候选 IP，谁先连上就用谁，6 秒内全部连不上则清缓存重解析再试一轮。
+3. 全程不解密 TLS、不安装根证书，所以不会有证书警告。
 
 【常见问题】
 1. 启动失败提示端口被占用：可能 443 被其他代理/服务占用，先关闭占用程序再试。
@@ -36,7 +37,8 @@ private-user-images.githubusercontent.com、uploads.github.com、github.dev、gi
 3. 某些杀软拦截 hosts 修改：请允许程序修改 hosts。
 4. 程序异常退出后 hosts 里残留了条目：重新运行程序点一次「启动加速」再「停止加速」即可清理；或执行 GitHubAccel.exe --clean（需管理员）。
 5. 恢复原始 hosts：程序目录下的 hosts.backup 是最开始自动备份的原文件，可手动复制回 C:\Windows\System32\drivers\etc\hosts。
-6. 本机访问 GitHub 时通时不通：程序会多 IP 重试并刷新解析缓存，但如果整个网络都不通，请稍后再试。
+6. 本机访问 GitHub 时通时不通：程序会并发尝试多个 IP 并刷新解析缓存，但如果整个网络都不通，请稍后再试。
+7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：说明浏览器没有走本机加速（它用的是加速前缓存的 IP 或自己的 DNS）。请完全退出浏览器（含后台进程）重新打开，并关闭浏览器的安全 DNS / 系统代理；也可以在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。
 
 【源码】
 源码在仓库 GitHubAccel 目录（src/ 下 5 个 C# 文件 + assets/make_icon.py 图标生成脚本），用系统自带的 .NET Framework csc 即可编译（build.bat），无第三方依赖。

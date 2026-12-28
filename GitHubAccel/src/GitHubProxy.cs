@@ -31,6 +31,7 @@ namespace GitHubAccel
         public GitHubProxy(Action<string> log)
         {
             this.log = log;
+            DohResolver.Log = log;
         }
 
         public void Start()
@@ -249,12 +250,20 @@ namespace GitHubAccel
             try { dst.Flush(); } catch { }
         }
 
-        /// <summary>解析域名并逐个 IP 尝试连接，失败自动换下一个；全部失败则清缓存重解析再试一轮。</summary>
+        /// <summary>
+        /// 解析域名后，把所有候选 IP 同时发起连接（并发竞速），最先连上的胜出，其余关闭。
+        /// 单个 IP 连不上或 6 秒内没连上都不影响其他 IP；全部失败则清缓存重解析再试一轮。
+        /// </summary>
         TcpClient ConnectWithRetry(string host, int port)
         {
+            string tried = "";
             for (int attempt = 0; attempt < 2; attempt++)
             {
-                if (attempt == 1) DohResolver.ClearCache();
+                if (attempt == 1)
+                {
+                    DohResolver.ClearCache();
+                    Log("重试：清空解析缓存后重新解析 " + host);
+                }
                 List<IPAddress> ips = DohResolver.Resolve(host);
                 if (ips.Count == 0)
                 {
@@ -262,37 +271,108 @@ namespace GitHubAccel
                     Log("DNS 解析失败：" + host);
                     return null;
                 }
-                int limit = Math.Min(ips.Count, 8);
-                for (int i = 0; i < limit; i++)
+                int limit = Math.Min(ips.Count, 12);
+                List<IPAddress> candidates = ips.GetRange(0, limit);
+                TcpClient c = ConnectRace(candidates, port, 6000);
+                if (c != null)
                 {
-                    TcpClient c = TryConnect(ips[i], port, 2500);
-                    if (c != null) return c;
+                    if (attempt == 1)
+                    {
+                        try
+                        {
+                            IPEndPoint ep = (IPEndPoint)c.Client.RemoteEndPoint;
+                            Log("重试连接成功：" + host + " -> " + ep.Address);
+                        }
+                        catch { }
+                    }
+                    return c;
                 }
+                tried = FormatIps(candidates);
+                Log("连接失败：" + host + ":" + port + "（本轮 " + candidates.Count + " 个 IP 均未连上：" + tried + "）");
             }
-            Log("连接超时：" + host + ":" + port + "（已尝试全部解析到的 IP）");
+            Log("连接超时：" + host + ":" + port + "（已尝试全部解析到的 IP：" + tried + "）");
             return null;
         }
 
-        static TcpClient TryConnect(IPAddress ip, int port, int timeoutMs)
+        /// <summary>并发连接多个 IP，返回第一个成功建立的连接；超时或全部失败返回 null。</summary>
+        static TcpClient ConnectRace(List<IPAddress> ips, int port, int timeoutMs)
         {
-            TcpClient c = null;
-            try
+            object gate = new object();
+            List<TcpClient> clients = new List<TcpClient>();
+            TcpClient winner = null;
+            int pending = ips.Count;
+            if (pending == 0) return null;
+
+            using (ManualResetEvent done = new ManualResetEvent(false))
             {
-                c = new TcpClient(ip.AddressFamily);
-                IAsyncResult ar = c.BeginConnect(ip, port, null, null);
-                if (!ar.AsyncWaitHandle.WaitOne(timeoutMs, false))
+                for (int i = 0; i < ips.Count; i++)
                 {
-                    try { c.Close(); } catch { }
-                    return null;
+                    TcpClient c = null;
+                    try { c = new TcpClient(ips[i].AddressFamily); }
+                    catch { lock (gate) { pending--; } continue; }
+
+                    lock (gate) { clients.Add(c); }
+                    try
+                    {
+                        c.BeginConnect(ips[i], port, delegate(IAsyncResult ar)
+                        {
+                            bool ok = false;
+                            try { c.EndConnect(ar); ok = true; }
+                            catch { }
+                            lock (gate)
+                            {
+                                pending--;
+                                if (ok && winner == null)
+                                {
+                                    winner = c;
+                                    try { done.Set(); } catch { }
+                                }
+                                else if (pending <= 0 && winner == null)
+                                {
+                                    try { done.Set(); } catch { }
+                                }
+                            }
+                        }, null);
+                    }
+                    catch
+                    {
+                        lock (gate) { pending--; }
+                        try { c.Close(); } catch { }
+                    }
                 }
-                c.EndConnect(ar);
-                return c;
+
+                lock (gate)
+                {
+                    if (winner == null && pending <= 0) done.Set();
+                }
+                done.WaitOne(timeoutMs, false);
+
+                TcpClient result;
+                lock (gate)
+                {
+                    result = winner;
+                    winner = null;
+                    for (int i = 0; i < clients.Count; i++)
+                    {
+                        if (!object.ReferenceEquals(clients[i], result))
+                        {
+                            try { clients[i].Close(); } catch { }
+                        }
+                    }
+                }
+                return result;
             }
-            catch
+        }
+
+        static string FormatIps(List<IPAddress> ips)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < ips.Count; i++)
             {
-                try { if (c != null) c.Close(); } catch { }
-                return null;
+                if (i > 0) sb.Append(", ");
+                sb.Append(ips[i]);
             }
+            return sb.ToString();
         }
 
         static void CloseQuietly(TcpClient c)

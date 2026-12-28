@@ -23,6 +23,7 @@ namespace GitHubAccel
             "api.github.com",
             "gist.github.com",
             "codeload.github.com",
+            "uploads.github.com",
             "raw.githubusercontent.com",
             "gist.githubusercontent.com",
             "objects.githubusercontent.com",
@@ -33,10 +34,13 @@ namespace GitHubAccel
             "user-images.githubusercontent.com",
             "media.githubusercontent.com",
             "private-user-images.githubusercontent.com",
-            "uploads.github.com",
+            "pkg-containers.githubusercontent.com",
+            "docs.github.com",
+            "support.github.com",
+            "githubstatus.com",
+            "ghcr.io",
             "github.dev",
-            "github.io",
-            "www.github.io"
+            "alive.github.com"
         };
 
         [STAThread]
