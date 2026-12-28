@@ -12,11 +12,12 @@ using System.Threading;
 namespace GitHubAccel
 {
     /// <summary>
-    /// 通过 DoH（DNS over HTTPS，JSON 接口）解析域名 IPv4 地址，多个服务并行查询，失败回退系统 DNS。
-    /// 额外做三件事：
-    /// 1) 合并多个来源的结果，并追加实测可用的 GitHub 种子 IP，避免单一来源出错或无解；
-    /// 2) 对解析结果做 HTTPS HEAD 探测，剔除会被 Fastly 以「500 Domain Not Found」拒绝的错误 IP；
-    /// 3) 结果缓存，避免每次连接都解析。
+    /// 通过 DoH（DNS over HTTPS，JSON 接口）解析域名 IPv4 地址，并与按域名配置的实测种子 IP 合并。
+    /// 解析结果会用 HTTPS HEAD 探测做三态校验：
+    ///   Good    —— 目标域名在该 IP 上得到正常响应（2xx/3xx/4xx，api.github.com 要求 200）；
+    ///   Wrong   —— Fastly/Varnish「500 Domain Not Found」或 api 指向 Web 前端等错误节点，直接剔除；
+    ///   Unknown —— 探测超时/TLS 握手失败，无法判定；有 Good 时不采用，没有 Good 时作为兜底候选。
+    /// 结果缓存，避免每次连接都解析。
     /// </summary>
     public static class DohResolver
     {
@@ -29,29 +30,29 @@ namespace GitHubAccel
         /// <summary>日志回调（由 GitHubProxy 注入）。</summary>
         public static Action<string> Log;
 
+        // 只使用国内可信的 DoH 节点：阿里 DNS（主/备）与腾讯 DNSPod（主/备）。
+        // 实测 1.1.1.1 / 8.8.8.8 的 DoH 在国内通常不可达，且在放行证书校验时存在被劫持投毒的风险，故不再使用。
         static readonly string[] Providers = new string[]
         {
-            "https://223.5.5.5/resolve?name={0}&type=A",          // 阿里 DoH
-            "https://1.12.12.12/dns-query?name={0}&type=A",       // 腾讯 DNSPod DoH（dns-json）
-            "https://1.1.1.1/dns-query?name={0}&type=A",          // Cloudflare（境外，仅作补充）
-            "https://8.8.8.8/resolve?name={0}&type=A"             // Google（境外，仅作补充）
+            "https://223.5.5.5/resolve?name={0}&type=A",          // 阿里 DoH 主
+            "https://1.12.12.12/dns-query?name={0}&type=A",       // 腾讯 DNSPod DoH 主（dns-json）
+            "https://223.6.6.6/resolve?name={0}&type=A",          // 阿里 DoH 备
+            "https://120.53.53.53/resolve?name={0}&type=A"        // 腾讯 DNSPod DoH 备
         };
 
         static readonly Regex IpRegex = new Regex(
             "\"data\"\\s*:\\s*\"(\\d{1,3}(?:\\.\\d{1,3}){3})\"",
             RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-        // 实测可用的 GitHub 官方 IP（api.github.com/meta 的 web 段 + 实测 HTTPS 200），作为 DoH 的兜底。
+        // 按域名归类的实测种子 IP（api.github.com/meta 对应服务段 + 本机 HTTPS 实测）。
         static readonly string[] WebSeeds = new string[]
         {
             "20.205.243.166", "20.6.7.17", "20.27.177.113", "20.200.245.247",
             "20.233.83.145", "20.26.156.215", "4.237.22.38",
             "140.82.112.3", "140.82.113.3", "140.82.114.3", "140.82.121.3"
         };
-        static readonly string[] ApiSeeds = new string[]
-        {
-            "20.205.243.168", "20.205.243.166", "20.6.7.17", "140.82.114.3"
-        };
+        static readonly string[] ApiSeeds = new string[] { "20.205.243.168" };
+        static readonly string[] CodeloadSeeds = new string[] { "20.6.7.16", "20.247.166.65" };
         static readonly string[] AssetsSeeds = new string[]
         {
             "185.199.108.215", "185.199.109.215", "185.199.110.215", "185.199.111.215"
@@ -103,7 +104,10 @@ namespace GitHubAccel
 
             List<IPAddress> rejected = new List<IPAddress>();
             if (ips.Count > 0 && NeedsProbe(host))
-                ips = Validate(host, ips, rejected);
+            {
+                int unknownCount;
+                ips = Validate(host, ips, rejected, out unknownCount);
+            }
 
             LogLine("DNS 解析：" + host + " -> " + FormatIps(ips)
                 + "（DoH " + dohCount + " 个，种子 " + seeds.Length + " 个"
@@ -147,15 +151,14 @@ namespace GitHubAccel
             }
         }
 
-        /// <summary>按域名给出兜底种子 IP；未知域名返回空数组。</summary>
+        /// <summary>按域名给出实测种子 IP；没有可靠种子的域名返回空数组（只用 DoH 结果）。</summary>
         static string[] SeedIps(string host)
         {
             if (string.IsNullOrEmpty(host)) return new string[0];
             string h = host.ToLowerInvariant();
+            if (h == "github.com" || h == "www.github.com") return WebSeeds;
             if (h == "api.github.com") return ApiSeeds;
-            if (h == "github.com" || h == "www.github.com" || h == "gist.github.com"
-                || h == "codeload.github.com" || h == "uploads.github.com" || h == "alive.github.com")
-                return WebSeeds;
+            if (h == "codeload.github.com") return CodeloadSeeds;
             if (h == "github.githubassets.com") return AssetsSeeds;
             if (h == "raw.githubusercontent.com" || h == "gist.githubusercontent.com"
                 || h == "objects.githubusercontent.com" || h == "release-assets.githubusercontent.com"
@@ -188,21 +191,20 @@ namespace GitHubAccel
         }
 
         /// <summary>
-        /// 并行探测候选 IP：对目标域名发一次 HTTPS HEAD 请求，若返回 Fastly/Varnish 的
-        /// 「500 Domain Not Found」则判定为错误节点并剔除（例如 185.199.x.x 被误解析给 github.com）。
-        /// 探测超时或 TLS 握手失败时无法判定，保留该 IP，不误杀。
+        /// 并行探测候选 IP。返回：有已验证节点时只保留它们；没有时退回“未知”节点；错误节点一律剔除。
         /// </summary>
-        static List<IPAddress> Validate(string host, List<IPAddress> ips, List<IPAddress> rejected)
+        static List<IPAddress> Validate(string host, List<IPAddress> ips, List<IPAddress> rejected, out int unknownCount)
         {
-            bool[] bad = new bool[ips.Count];
+            int[] results = new int[ips.Count];
+            for (int i = 0; i < results.Length; i++) results[i] = 1;
             Thread[] threads = new Thread[ips.Count];
             for (int i = 0; i < ips.Count; i++)
             {
                 int idx = i;
                 Thread t = new Thread(delegate()
                 {
-                    try { bad[idx] = IsWrongServer(ips[idx], host); }
-                    catch { bad[idx] = false; }
+                    try { results[idx] = ProbeServer(ips[idx], host); }
+                    catch { results[idx] = 1; }
                 });
                 t.IsBackground = true;
                 threads[i] = t;
@@ -216,23 +218,28 @@ namespace GitHubAccel
                 try { threads[i].Join(remain); } catch { }
             }
 
-            List<IPAddress> kept = new List<IPAddress>();
+            List<IPAddress> good = new List<IPAddress>();
+            List<IPAddress> unknown = new List<IPAddress>();
             for (int i = 0; i < ips.Count; i++)
             {
-                if (bad[i]) rejected.Add(ips[i]);
-                else kept.Add(ips[i]);
+                if (results[i] == 0) good.Add(ips[i]);
+                else if (results[i] == 2) rejected.Add(ips[i]);
+                else unknown.Add(ips[i]);
             }
-            return kept;
+            unknownCount = unknown.Count;
+            if (good.Count > 0) return good;
+            return unknown;
         }
 
-        static bool IsWrongServer(IPAddress ip, string host)
+        /// <summary>0=Good，1=Unknown（无法判定），2=Wrong（明确不是该域名的节点）。</summary>
+        static int ProbeServer(IPAddress ip, string host)
         {
             TcpClient c = null;
             try
             {
                 c = new TcpClient(ip.AddressFamily);
                 IAsyncResult ar = c.BeginConnect(ip, 443, null, null);
-                if (!ar.AsyncWaitHandle.WaitOne(2500, false)) return false;
+                if (!ar.AsyncWaitHandle.WaitOne(2500, false)) return 1;
                 c.EndConnect(ar);
                 c.ReceiveTimeout = 2500;
                 c.SendTimeout = 2500;
@@ -244,7 +251,7 @@ namespace GitHubAccel
                         // TLS 1.2（枚举数值 3072，兼容 .NET 4.0 引用程序集）
                         ssl.AuthenticateAsClient(host, null, (SslProtocols)3072, false);
                     }
-                    catch { return false; } // 握手失败（如系统不支持 TLS1.2）时无法判定，保留
+                    catch { return 1; } // 握手失败（如系统不支持 TLS1.2）时无法判定
 
                     string req = "HEAD / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n";
                     byte[] rb = Encoding.ASCII.GetBytes(req);
@@ -253,20 +260,49 @@ namespace GitHubAccel
 
                     byte[] buf = new byte[1024];
                     int n = 0;
-                    try { n = ssl.Read(buf, 0, buf.Length); } catch { return false; }
-                    if (n <= 0) return false;
-                    string head = Encoding.ASCII.GetString(buf, 0, n).ToLowerInvariant();
+                    try { n = ssl.Read(buf, 0, buf.Length); } catch { return 1; }
+                    if (n <= 0) return 1;
+                    string head = Encoding.ASCII.GetString(buf, 0, n);
+                    string lower = head.ToLowerInvariant();
+                    int eol = head.IndexOf('\n');
+                    string firstLine = (eol > 0 ? head.Substring(0, eol) : head).Trim();
+                    string firstLower = firstLine.ToLowerInvariant();
+
                     // Fastly 对未知域名的响应：HTTP/1.1 500 Domain Not Found + Server: Varnish
-                    if (head.IndexOf(" 500 ", StringComparison.Ordinal) >= 0
-                        && (head.IndexOf("domain not found", StringComparison.Ordinal) >= 0
-                            || head.IndexOf("varnish", StringComparison.Ordinal) >= 0
-                            || head.IndexOf("fastly", StringComparison.Ordinal) >= 0))
-                        return true;
-                    return false;
+                    if (firstLower.IndexOf(" 500 ", StringComparison.Ordinal) >= 0
+                        && (lower.IndexOf("domain not found", StringComparison.Ordinal) >= 0
+                            || lower.IndexOf("varnish", StringComparison.Ordinal) >= 0
+                            || lower.IndexOf("fastly", StringComparison.Ordinal) >= 0))
+                        return 2;
+
+                    int code = ParseStatusCode(firstLine);
+                    if (code <= 0) return 1;
+
+                    string h = host.ToLowerInvariant();
+                    if (h == "api.github.com")
+                    {
+                        // API 域名必须由 API 前端直接返回 200；Web 前端 IP 会 301 到 https://github.com/，不能用
+                        return code == 200 ? 0 : 2;
+                    }
+                    if (code >= 200 && code < 500) return 0;
+                    return 1;
                 }
             }
-            catch { return false; }
+            catch { return 1; }
             finally { try { if (c != null) c.Close(); } catch { } }
+        }
+
+        static int ParseStatusCode(string statusLine)
+        {
+            // HTTP/1.1 200 OK
+            int sp = statusLine.IndexOf(' ');
+            if (sp < 0) return 0;
+            int start = sp + 1;
+            while (start < statusLine.Length && statusLine[start] == ' ') start++;
+            if (start + 3 > statusLine.Length) return 0;
+            int code;
+            if (int.TryParse(statusLine.Substring(start, 3), out code)) return code;
+            return 0;
         }
 
         static List<IPAddress> QueryParallel(string host)
@@ -275,19 +311,16 @@ namespace GitHubAccel
             object gate = new object();
             Thread[] threads = new Thread[Providers.Length];
             int done = 0;
-            int primaryDone = 0;
 
             for (int i = 0; i < Providers.Length; i++)
             {
                 string fmt = Providers[i];
-                bool primary = i < 2; // 223.5.5.5、1.12.12.12 为主力；1.1.1.1、8.8.8.8 在国内通常不可达
                 Thread t = new Thread(delegate()
                 {
                     List<IPAddress> r = QueryOne(fmt, host);
                     lock (gate)
                     {
                         done++;
-                        if (primary) primaryDone++;
                         if (r != null && r.Count > 0)
                         {
                             for (int k = 0; k < r.Count; k++)
@@ -302,13 +335,14 @@ namespace GitHubAccel
                 t.Start();
             }
 
-            // 最多等主力源 3 秒或全部返回；已有结果后再给 300ms 收集其他来源
+            // 等所有国内节点最多 2.5 秒；只要已有结果且至少 2 个节点返回，再宽限 300ms 收集其余
             DateTime start = DateTime.UtcNow;
-            while ((DateTime.UtcNow - start).TotalMilliseconds < 3000)
+            while ((DateTime.UtcNow - start).TotalMilliseconds < 2500)
             {
-                bool primDone, allDone, hasResult;
-                lock (gate) { primDone = primaryDone >= 2; allDone = done >= Providers.Length; hasResult = results.Count > 0; }
-                if (primDone || allDone) break;
+                int doneNow, resCount;
+                lock (gate) { doneNow = done; resCount = results.Count; }
+                if (doneNow >= Providers.Length) break;
+                if (doneNow >= 2 && resCount > 0) break;
                 Thread.Sleep(25);
             }
             if (results.Count > 0)

@@ -5,27 +5,38 @@ using GitHubAccel;
 
 static class ProbeTest
 {
+    static int Call(object o)
+    {
+        MethodInfo mi = typeof(DohResolver).GetMethod("ProbeServer",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        if (mi == null) throw new InvalidOperationException("ProbeServer not found");
+        return (int)mi.Invoke(null, (object[])o);
+    }
+
     static int Main()
     {
-        MethodInfo mi = typeof(DohResolver).GetMethod("IsWrongServer",
-            BindingFlags.NonPublic | BindingFlags.Static);
-        if (mi == null) { Console.WriteLine("IsWrongServer not found"); return 2; }
         int failed = 0;
 
-        // 1) 185.199.110.133 当作 github.com 会被 Fastly 以 500 Domain Not Found 拒绝 -> 应判为错误节点
-        bool bad = (bool)mi.Invoke(null, new object[] { IPAddress.Parse("185.199.110.133"), "github.com" });
-        Console.WriteLine("[github.com @185.199.110.133] wrong-server=" + bad + " (expect True)");
-        if (!bad) failed++;
+        // ProbeServer 返回：0=Good，1=Unknown，2=Wrong
+        int r1 = Call(new object[] { IPAddress.Parse("185.199.110.133"), "github.com" });
+        Console.WriteLine("[github.com @185.199.110.133] result=" + r1 + " (expect 2 Wrong)");
+        if (r1 != 2) failed++;
 
-        // 2) 真 GitHub 前端 IP 应放行
-        bool good = (bool)mi.Invoke(null, new object[] { IPAddress.Parse("20.205.243.166"), "github.com" });
-        Console.WriteLine("[github.com @20.205.243.166] wrong-server=" + good + " (expect False)");
-        if (good) failed++;
+        int r2 = Call(new object[] { IPAddress.Parse("20.205.243.166"), "github.com" });
+        Console.WriteLine("[github.com @20.205.243.166] result=" + r2 + " (expect 0 Good)");
+        if (r2 != 0) failed++;
 
-        // 3) 同一个 Fastly IP 对 docs.github.com 是合法节点 -> 应放行
-        bool docs = (bool)mi.Invoke(null, new object[] { IPAddress.Parse("185.199.108.154"), "docs.github.com" });
-        Console.WriteLine("[docs.github.com @185.199.108.154] wrong-server=" + docs + " (expect False)");
-        if (docs) failed++;
+        int r3 = Call(new object[] { IPAddress.Parse("185.199.108.154"), "docs.github.com" });
+        Console.WriteLine("[docs.github.com @185.199.108.154] result=" + r3 + " (expect 0 Good)");
+        if (r3 != 0) failed++;
+
+        int r4 = Call(new object[] { IPAddress.Parse("20.205.243.166"), "api.github.com" });
+        Console.WriteLine("[api.github.com @20.205.243.166] result=" + r4 + " (expect 2 Wrong)");
+        if (r4 != 2) failed++;
+
+        int r5 = Call(new object[] { IPAddress.Parse("20.205.243.168"), "api.github.com" });
+        Console.WriteLine("[api.github.com @20.205.243.168] result=" + r5 + " (expect 0 Good)");
+        if (r5 != 0) failed++;
 
         Console.WriteLine(failed == 0 ? "PROBE TEST PASS" : "PROBE TEST FAILED=" + failed);
         return failed;
