@@ -136,6 +136,19 @@ namespace GitHubAccel
                 ips = QuerySystem(host);
 
             List<IPAddress> rejected = new List<IPAddress>();
+            // 硬过滤：github.com / api / gist / codeload / uploads 永远不走 Fastly（185.199.108.0/22 等是
+            // GitHub Pages / raw 等用的 Fastly 节点），无论 DoH 返回什么、探测是否超时都直接剔除。
+            if (NeverOnFastly(host))
+            {
+                for (int i = ips.Count - 1; i >= 0; i--)
+                {
+                    if (IsFastlyRange(ips[i]))
+                    {
+                        rejected.Add(ips[i]);
+                        ips.RemoveAt(i);
+                    }
+                }
+            }
             if (ips.Count > 0 && NeedsProbe(host))
             {
                 int unknownCount;
@@ -200,6 +213,26 @@ namespace GitHubAccel
                 || h == "private-user-images.githubusercontent.com")
                 return RawSeeds;
             return new string[0];
+        }
+
+        /// <summary>不允许走 Fastly 的域名：github.com 等主站/API 由 GitHub 自有边缘（20.x / 140.82.x 等）提供。</summary>
+        static bool NeverOnFastly(string host)
+        {
+            string h = host.ToLowerInvariant();
+            return h == "github.com" || h == "www.github.com" || h == "api.github.com"
+                || h == "gist.github.com" || h == "codeload.github.com" || h == "uploads.github.com";
+        }
+
+        /// <summary>Fastly 常用 IPv4 段（判断依据为 ipinfo/实测：185.199.108.0/22 承载 GitHub Pages 与 raw 等）。</summary>
+        static bool IsFastlyRange(IPAddress ip)
+        {
+            byte[] b = ip.GetAddressBytes();
+            if (b.Length != 4) return false;
+            if (b[0] == 185 && b[1] == 199 && b[2] >= 108 && b[2] <= 111) return true; // GitHub Pages / raw
+            if (b[0] == 199 && b[1] == 232) return true; // Fastly
+            if (b[0] == 151 && b[1] == 101) return true; // Fastly
+            if (b[0] == 146 && b[1] == 75) return true;  // Fastly
+            return false;
         }
 
         /// <summary>Fastly 承载的 *.githubusercontent.com / githubassets 本身就是合法节点，不需要探测。</summary>

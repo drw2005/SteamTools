@@ -72,6 +72,8 @@ namespace GitHubAccel
         bool exiting;
         bool trayTipShown;
         bool hiding;
+        static readonly object logFileLock = new object();
+        static string logFilePath;
 
         public MainForm()
         {
@@ -162,6 +164,7 @@ namespace GitHubAccel
             Shown += delegate
             {
                 Log("就绪。点击「启动加速」后，会写入 hosts 并启动本地 443/80 转发。");
+                Log("日志同时写入：" + LogFilePath());
                 Log("关闭或最小化窗口会缩到右下角托盘，加速继续运行；真正退出请用托盘图标右键菜单的「退出」。");
                 if (HostsManager.HasBlock())
                 {
@@ -257,12 +260,62 @@ namespace GitHubAccel
             }
         }
 
+        static string LogFilePath()
+        {
+            if (logFilePath != null) return logFilePath;
+            try
+            {
+                string p = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GitHubAccel.log");
+                File.AppendAllText(p, "");
+                logFilePath = p;
+            }
+            catch
+            {
+                try { logFilePath = Path.Combine(Path.GetTempPath(), "GitHubAccel.log"); }
+                catch { logFilePath = ""; }
+            }
+            return logFilePath;
+        }
+
+        static void AppendToLogFile(string line)
+        {
+            try
+            {
+                string p = LogFilePath();
+                if (string.IsNullOrEmpty(p)) return;
+                lock (logFileLock)
+                {
+                    try
+                    {
+                        // 超过 512KB 滚动一次，避免日志无限增长
+                        FileInfo fi = new FileInfo(p);
+                        if (fi.Exists && fi.Length > 512 * 1024)
+                        {
+                            string old = p + ".old";
+                            try { if (File.Exists(old)) File.Delete(old); } catch { }
+                            try { File.Move(p, old); } catch { }
+                        }
+                        File.AppendAllText(p, line);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
         void Log(string msg)
+        {
+            // 同时写一份到程序目录的 GitHubAccel.log，窗口缩到托盘或显示异常时也能查看
+            AppendToLogFile("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + "\r\n");
+            LogUi(msg);
+        }
+
+        void LogUi(string msg)
         {
             if (txtLog == null) return;
             try
             {
-                if (InvokeRequired) { BeginInvoke(new Action<string>(Log), msg); return; }
+                if (InvokeRequired) { BeginInvoke(new Action<string>(LogUi), msg); return; }
                 string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + "\r\n";
                 if (txtLog.TextLength > 40000) txtLog.Text = "";
                 txtLog.AppendText(line);

@@ -22,6 +22,7 @@ namespace GitHubAccel
         Thread thread443;
         Thread thread80;
         volatile bool running;
+        static int alpnDroppedLogged;
 
         static readonly Regex HostHeader = new Regex(
             @"^Host\s*:\s*([^\r\n]+)", RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase);
@@ -122,6 +123,14 @@ namespace GitHubAccel
                     return;
                 }
 
+                // 把 ALPN 改写成只含 http/1.1：避免浏览器把 github.com 的请求「连接合并」到
+                // 已打开的 Fastly 连接（raw/githubassets 等 TLS 证书 SAN 也覆盖 github.com）上，
+                // 否则会被直通到 Fastly 返回 500 Domain Not Found。
+                int sendLen;
+                byte[] sendBuf = SniParser.ForceHttp11(buf, len, out sendLen);
+                if (!object.ReferenceEquals(sendBuf, buf) && Interlocked.Exchange(ref alpnDroppedLogged, 1) == 0)
+                    Log("已对 " + host + " 强制使用 HTTP/1.1，避免浏览器连接合并复用到 Fastly 导致「未知域名」");
+
                 TcpClient target = ConnectWithRetry(host, 443);
                 if (target == null)
                 {
@@ -134,7 +143,7 @@ namespace GitHubAccel
                     cs.ReadTimeout = Timeout.Infinite;
                     target.NoDelay = true;
                     NetworkStream ts = target.GetStream();
-                    ts.Write(buf, 0, len);
+                    ts.Write(sendBuf, 0, sendLen);
                     ts.Flush();
                     Relay(client, cs, target, ts);
                 }
