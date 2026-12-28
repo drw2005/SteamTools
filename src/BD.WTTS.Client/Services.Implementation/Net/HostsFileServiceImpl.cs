@@ -6,7 +6,7 @@ using AppResources = BD.WTTS.Client.Resources.Strings;
 // ReSharper disable once CheckNamespace
 namespace BD.WTTS.Services.Implementation;
 
-internal sealed class HostsFileServiceImpl
+internal sealed partial class HostsFileServiceImpl
 #if (WINDOWS || MACCATALYST || MACOS || LINUX) && !(IOS || ANDROID)
     : IHostsFileService
 #endif
@@ -45,6 +45,30 @@ internal sealed class HostsFileServiceImpl
 #endif
 
     const string TAG = "HostsFileS";
+
+#if WINDOWS
+    /// <summary>
+    /// 刷新系统 DNS 解析缓存（dnsapi!DnsFlushResolverCache，等同于 ipconfig /flushdns）。
+    /// </summary>
+    [System.Runtime.InteropServices.LibraryImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache", SetLastError = true)]
+    static partial void DnsFlushResolverCache();
+
+    /// <summary>
+    /// hosts 改动成功后刷新 DNS 缓存：启动加速时让域名立即解析到 127.0.0.1；
+    /// 停止加速/退出时清掉 127.0.0.1 缓存，浏览器不必重启也能恢复直连。
+    /// </summary>
+    static void FlushDnsCache()
+    {
+        try
+        {
+            DnsFlushResolverCache();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(TAG, ex, "DnsFlushResolverCache fail.");
+        }
+    }
+#endif
 
     async ValueTask<IHostsFileService?> GetPrivilegedThisAsync()
     {
@@ -371,6 +395,13 @@ internal sealed class HostsFileServiceImpl
             s.WriteDefaultHostsContent();
             result = HandleHosts(isUpdateOrRemove, hosts, out var _);
         }
+
+#if WINDOWS
+        if (result.ResultType == OperationResultType.Success)
+        {
+            FlushDnsCache();
+        }
+#endif
 
         return result;
     }

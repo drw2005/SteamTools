@@ -331,6 +331,20 @@ public sealed partial class ProxyService
         // 裁剪版仅保留 GitHub 加速，不加载脚本加速服务。
         ProxySettings.IsEnableScript.Value = false;
 
+        // 清理上次异常退出（崩溃/被强杀）遗留的 hosts 标记并刷新 DNS 缓存，
+        // 避免本次未启动加速时域名仍指向已停止的 127.0.0.1 反代导致全部打不开。
+        try
+        {
+            if (hostsFileService.ContainsHostsByTag())
+            {
+                await hostsFileService.RemoveHostsByTag();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(nameof(ProxyService), ex, "清理遗留 hosts 失败。");
+        }
+
         try
         {
             await RefreshIpv6Support();
@@ -649,16 +663,19 @@ public sealed partial class ProxyService
             return;
 
         scriptSubscriptions.Dispose();
-        if (ProxyStatus)
+        try
         {
-            try
-            {
-                await StopProxyServiceAsync(isExit: true).ConfigureAwait(false);
-            }
-            finally
-            {
-                ProxyStatus = false;
-            }
+            // 退出时无条件执行一次 Hosts 清理 + 停止监听 + 停止计时器（内部成功后会自动刷新 DNS 缓存），
+            // 即使 ProxyStatus 与 hosts 实际状态不同步，也不把 127.0.0.1 的 hosts 残留到下一次开机。
+            await StopProxyServiceAsync(isExit: true).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(nameof(ProxyService), ex, "ExitAsync stop proxy fail.");
+        }
+        finally
+        {
+            ProxyStatus = false;
         }
         try
         {

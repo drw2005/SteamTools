@@ -69,7 +69,8 @@
 	<ItemGroup>
 		<!-- 👇 GC 配置 runtimeconfig.json -->
 		<RuntimeHostConfigurationOption Include="System.GC.HighMemoryPercent" Value="75" />
-		<RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" Condition="'$(WttsNativeAot)' == 'true' AND '$(RuntimeIdentifier)' == 'win-x64'" />
+		<!-- 裁剪版（JIT 发布）也启用 ConserveMemory：让 GC 在空闲时更积极回收/归还堆内存，降低主进程常驻内存（原仅 AOT 生效） -->
+		<RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
 	</ItemGroup>
 
 	<ItemGroup>

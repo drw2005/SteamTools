@@ -41,7 +41,8 @@
 
 	<ItemGroup>
 		<RuntimeHostConfigurationOption Include="System.GC.HighMemoryPercent" Value="75" />
-		<RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" Condition="'$(WttsNativeAot)' == 'true' AND '$(RuntimeIdentifier)' == 'win-x64'" />
+		<!-- 裁剪版（JIT 发布）也启用 ConserveMemory，降低反代子进程常驻堆内存（原仅 AOT 生效；JIT 下另由环境变量设 9） -->
+		<RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
 	</ItemGroup>
 
 	<PropertyGroup>
