@@ -30,6 +30,16 @@ namespace GitHubAccel
             get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hosts.backup"); }
         }
 
+        /// <summary>
+        /// 第 index 个域名使用的独立回环 IP（127.0.0.1 起）。不同域名用不同回环 IP，
+        /// 浏览器就不会把 github.com 的请求通过 HTTP/2 连接合并复用到 raw.githubusercontent.com
+        /// 等 Fastly 连接上（连接合并要求证书覆盖且解析到同一 IP）。
+        /// </summary>
+        public static string LoopbackIp(int index)
+        {
+            return "127.0.0." + (index + 1);
+        }
+
         /// <summary>写入加速段（会先清掉旧段）。</summary>
         public static void Apply(string[] domains, Action<string> log)
         {
@@ -49,12 +59,12 @@ namespace GitHubAccel
                 sb.Append(BeginMarker).Append("\r\n");
                 for (int i = 0; i < domains.Length; i++)
                 {
-                    sb.Append("127.0.0.1 ").Append(domains[i]).Append("\r\n");
+                    sb.Append(LoopbackIp(i)).Append(' ').Append(domains[i]).Append("\r\n");
                 }
                 sb.Append(EndMarker).Append("\r\n");
                 WriteAll(sb.ToString());
                 FlushDnsCache();
-                if (log != null) log("已写入 hosts（" + domains.Length + " 个域名 -> 127.0.0.1），已刷新系统 DNS 缓存");
+                if (log != null) log("已写入 hosts（" + domains.Length + " 个域名 -> 127.0.0.1 起的独立回环 IP），已刷新系统 DNS 缓存");
             }
         }
 

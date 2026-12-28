@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
@@ -219,7 +221,10 @@ namespace GitHubAccel
             try
             {
                 Log("正在启动本地反代...");
-                proxy.Start();
+                List<IPAddress> bindIps = new List<IPAddress>();
+                for (int i = 0; i < Program.Domains.Length; i++)
+                    bindIps.Add(IPAddress.Parse(HostsManager.LoopbackIp(i)));
+                proxy.Start(bindIps);
                 HostsManager.Apply(Program.Domains, Log);
                 running = true;
                 lblStatus.Text = "状态：加速中";

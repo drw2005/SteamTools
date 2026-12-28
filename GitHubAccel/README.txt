@@ -27,13 +27,12 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 （共 23 个，不修改系统代理，不影响其他网站）
 
 【工作原理（简述）】
-1. 程序把上面这些域名在 hosts 里指向 127.0.0.1（改动前会备份原 hosts 到程序目录 hosts.backup）。
-2. 程序在本机 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 4 个国内 DoH 节点（阿里 223.5.5.5 / 223.6.6.6、腾讯 DNSPod 1.12.12.12 / 120.53.53.53）并行解析，并追加按域名严格匹配的 GitHub 官方实测 IP（github.com、api.github.com、codeload.github.com、raw.githubusercontent.com 等各不相同）。解析出的候选 IP 会先做一次 HTTPS HEAD 探测：返回 Fastly「500 Domain Not Found」的节点、以及 api.github.com 上指向 Web 前端的节点一律剔除；有已验证可用的节点时只使用它们。随后并发连接所有候选 IP，谁先连上就用谁，6 秒内全部连不上则清缓存重解析再试一轮。
-3. 全程不解密 TLS、不安装根证书，所以不会有证书警告。
-4. 转发时会把 TLS 握手里的 ALPN 改写为只协商 http/1.1（去掉 h2）。原因：Fastly 给 raw.githubusercontent.com / githubassets 等域名用的证书，SAN 同时包含 *.github.com 和 github.com；浏览器启用 HTTP/2 时会把 github.com 的请求「连接合并」复用到已有的 Fastly 连接上，而本代理按 SNI 直通固定目标，请求就会落到 Fastly 并返回「未知域名：github.com」。强制 HTTP/1.1 后浏览器不再跨域名复用连接，github.com 总是单独建连走正确目标。
-5. 写入/移除 hosts 后会自动刷新系统 DNS 解析缓存，一般不用手动 ipconfig / flushdns。
-6. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；多连接转发时线程数会短暂上升后回落。退出后不残留进程，443/80 端口立即释放。
-7. 日志会同时写入程序目录的 GitHubAccel.log（超过 512KB 自动滚动为 .old），窗口缩到托盘或打不开时可直接看日志排查。
+1. 程序把上面这些域名在 hosts 里分别指向不同的回环 IP（github.com -> 127.0.0.1、www.github.com -> 127.0.0.2 …… 依此类推，改动前会备份原 hosts 到程序目录 hosts.backup）。每个域名用独立回环 IP，是为了防止浏览器把 github.com 的请求通过 HTTP/2「连接合并」复用到 raw.githubusercontent.com 等 Fastly 连接上（浏览器只在证书覆盖且解析到同一 IP 时才合并；Fastly 的证书 SAN 同时包含 *.github.com 和 github.com，若同用 127.0.0.1 就会被合并，github.com 落到 Fastly 后返回「未知域名」）。
+2. 程序在本机所有上述回环地址的 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 4 个国内 DoH 节点（阿里 223.5.5.5 / 223.6.6.6、腾讯 DNSPod 1.12.12.12 / 120.53.53.53）并行解析，并追加按域名严格匹配的 GitHub 官方实测 IP（github.com、api.github.com、codeload.github.com、raw.githubusercontent.com 等各不相同）。解析出的候选 IP 会先做一次 HTTPS HEAD 探测：返回 Fastly「500 Domain Not Found」的节点、以及 api.github.com 上指向 Web 前端的节点一律剔除；有已验证可用的节点时只使用它们。另外 github.com / api / gist / codeload / uploads 这几个域名会硬性剔除 185.199.108.0/22 等 Fastly 网段。随后并发连接所有候选 IP，谁先连上就用谁，6 秒内全部连不上则清缓存重解析再试一轮。
+3. 全程不解密 TLS、不安装根证书，所以不会有证书警告；监听只绑回环地址，局域网内其它机器访问不到。
+4. 写入/移除 hosts 后会自动刷新系统 DNS 解析缓存，一般不用手动 ipconfig /flushdns。
+5. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；连接接入用异步回调，不额外常驻线程。退出后不残留进程，各回环地址的 443/80 端口立即释放。
+6. 日志会同时写入程序目录的 GitHubAccel.log（超过 512KB 自动滚动为 .old），窗口缩到托盘或打不开时可直接看日志排查。
 
 【常见问题】
 1. 启动失败提示端口被占用：可能 443 被其他代理/服务占用，先关闭占用程序再试。
@@ -42,7 +41,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 4. 程序异常退出后 hosts 里残留了条目：重新运行程序点一次「启动加速」再「停止加速」即可清理；或执行 GitHubAccel.exe --clean（需管理员）。
 5. 恢复原始 hosts：程序目录下的 hosts.backup 是最开始自动备份的原文件，可手动复制回 C:\Windows\System32\drivers\etc\hosts。
 6. 本机访问 GitHub 时通时不通：程序会并发尝试多个 IP 并刷新解析缓存，但如果整个网络都不通，请稍后再试。
-7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：本版本已把 TLS 握手强制为 HTTP/1.1，浏览器不会再跨域名复用 Fastly 的 HTTP/2 连接，正常不会再出现。如果刚启动加速时仍遇到，是浏览器里加速前留下的旧连接还在复用，退出浏览器（任务管理器里结束所有浏览器进程）重开一次即可；之后可随时在程序目录 GitHubAccel.log 查看解析与连接记录（含被剔除的 Fastly 节点）。也可在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。程序每次写入/移除 hosts 都会自动刷新系统 DNS 缓存，系统层面不需要手动 ipconfig /flushdns。
+7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：根因是浏览器把 github.com 的请求通过 HTTP/2 连接合并复用到 raw.githubusercontent.com / githubassets 等 Fastly 连接上（Fastly 证书 SAN 也覆盖 github.com）。本版本已让每个域名使用独立回环 IP，从根上避免跨域名合并；如果刚启动加速时仍遇到，是浏览器在加速前就建立好的旧连接还在被复用，退出浏览器（任务管理器里结束所有浏览器进程）重开一次即可。之后可在程序目录 GitHubAccel.log 查看解析与连接记录（含被剔除的节点）。也可在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。程序每次写入/移除 hosts 都会自动刷新系统 DNS 缓存，系统层面不需要手动 ipconfig /flushdns。
 
 【源码】
 源码在仓库 GitHubAccel 目录（src/ 下 5 个 C# 文件 + assets/make_icon.py 图标生成脚本），用系统自带的 .NET Framework csc 即可编译（build.bat），无第三方依赖。

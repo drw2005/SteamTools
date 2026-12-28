@@ -10,19 +10,25 @@ using System.Threading;
 namespace GitHubAccel
 {
     /// <summary>
-    /// 本地反向代理：监听 127.0.0.1:443/80。
+    /// 本地反向代理：在本机多个回环地址（127.0.0.1、127.0.0.2 …）的 443/80 端口监听。
     /// TLS 不终止，仅读取 ClientHello 里的 SNI，再解析 GitHub 的真实 IP 做 TCP 直通转发，
     /// 因此不需要安装任何根证书，也不会出现证书告警。
+    /// 每个域名使用独立的回环 IP：浏览器只在「证书覆盖 + 解析到相同 IP」时才把不同域名的
+    /// 请求合并（HTTP/2 connection coalescing）到同一条连接；独立 IP 可避免 github.com 的请求
+    /// 被合并到 raw.githubusercontent.com 等 Fastly 连接上（Fastly 会返回 500 Domain Not Found）。
     /// </summary>
     public sealed class GitHubProxy
     {
         readonly Action<string> log;
-        TcpListener listener443;
-        TcpListener listener80;
-        Thread thread443;
-        Thread thread80;
+        readonly List<TcpListener> listeners = new List<TcpListener>();
+        readonly object listenersLock = new object();
         volatile bool running;
-        static int alpnDroppedLogged;
+
+        sealed class AcceptState
+        {
+            public TcpListener Listener;
+            public bool Tls;
+        }
 
         static readonly Regex HostHeader = new Regex(
             @"^Host\s*:\s*([^\r\n]+)", RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase);
@@ -35,61 +41,108 @@ namespace GitHubAccel
             DohResolver.Log = log;
         }
 
+        /// <summary>只在 127.0.0.1 上监听（测试/兼容用）。</summary>
         public void Start()
         {
+            Start(new IPAddress[] { IPAddress.Loopback });
+        }
+
+        /// <summary>在每个给定回环 IP 的 443（TLS 直通）与 80（HTTP）端口监听。</summary>
+        public void Start(IList<IPAddress> bindIps)
+        {
             if (running) return;
-            listener443 = new TcpListener(IPAddress.Loopback, 443);
-            listener443.Start(512);
+            if (bindIps == null || bindIps.Count == 0) bindIps = new IPAddress[] { IPAddress.Loopback };
+            running = true;
+            int ok443 = 0;
+            int ok80 = 0;
+            for (int i = 0; i < bindIps.Count; i++)
+            {
+                if (StartOne(bindIps[i], 443, true)) ok443++;
+                if (StartOne(bindIps[i], 80, false)) ok80++;
+            }
+            if (ok443 == 0)
+            {
+                running = false;
+                lock (listenersLock)
+                {
+                    for (int i = 0; i < listeners.Count; i++)
+                    {
+                        try { listeners[i].Stop(); } catch { }
+                    }
+                    listeners.Clear();
+                }
+                throw new InvalidOperationException("无法在本机回环地址监听 443 端口（可能被其他程序占用，或未以管理员身份运行）");
+            }
+            if (ok443 < bindIps.Count)
+                Log("提示：有 " + (bindIps.Count - ok443) + " 个回环地址的 443 端口监听失败");
+            Log("本地反代已启动：监听 " + ok443 + " 个回环地址的 443 端口"
+                + (ok80 > 0 ? " 和 " + ok80 + " 个回环地址的 80 端口" : "（80 端口不可用，仅影响 http 跳转）"));
+        }
+
+        bool StartOne(IPAddress ip, int port, bool tls)
+        {
             try
             {
-                listener80 = new TcpListener(IPAddress.Loopback, 80);
-                listener80.Start(256);
+                TcpListener l = new TcpListener(ip, port);
+                l.Start(256);
+                lock (listenersLock) { listeners.Add(l); }
+                BeginAccept(l, tls);
+                return true;
             }
             catch (Exception ex)
             {
-                listener80 = null;
-                Log("提示：本地 80 端口监听失败，仅影响 http 跳转：" + ex.Message);
+                if (port == 80) Log("提示：本地 80 端口监听失败（" + ip + "），仅影响 http 跳转：" + ex.Message);
+                else Log("提示：本地 443 端口监听失败（" + ip + "）：" + ex.Message);
+                return false;
             }
-            running = true;
-            thread443 = new Thread(delegate() { AcceptLoop(listener443, true); });
-            thread443.IsBackground = true;
-            thread443.Start();
-            if (listener80 != null)
+        }
+
+        void BeginAccept(TcpListener listener, bool tls)
+        {
+            try
             {
-                thread80 = new Thread(delegate() { AcceptLoop(listener80, false); });
-                thread80.IsBackground = true;
-                thread80.Start();
+                AcceptState st = new AcceptState();
+                st.Listener = listener;
+                st.Tls = tls;
+                listener.BeginAcceptTcpClient(OnAccepted, st);
             }
-            Log("本地反代已启动：监听 127.0.0.1:443" + (listener80 != null ? " 和 :80" : ""));
+            catch { }
+        }
+
+        void OnAccepted(IAsyncResult ar)
+        {
+            AcceptState st = (AcceptState)ar.AsyncState;
+            TcpClient client = null;
+            try { client = st.Listener.EndAcceptTcpClient(ar); }
+            catch { }
+            if (client != null)
+            {
+                if (running)
+                {
+                    if (st.Tls) ThreadPool.QueueUserWorkItem(HandleTls, client);
+                    else ThreadPool.QueueUserWorkItem(HandleHttp, client);
+                }
+                else
+                {
+                    CloseQuietly(client);
+                }
+            }
+            if (running) BeginAccept(st.Listener, st.Tls);
         }
 
         public void Stop()
         {
             if (!running) return;
             running = false;
-            try { if (listener443 != null) listener443.Stop(); } catch { }
-            try { if (listener80 != null) listener80.Stop(); } catch { }
-            Log("本地反代已停止");
-        }
-
-        void AcceptLoop(TcpListener listener, bool tls)
-        {
-            while (running)
+            lock (listenersLock)
             {
-                TcpClient client = null;
-                try
+                for (int i = 0; i < listeners.Count; i++)
                 {
-                    client = listener.AcceptTcpClient();
+                    try { listeners[i].Stop(); } catch { }
                 }
-                catch
-                {
-                    if (!running) break;
-                    Thread.Sleep(50);
-                    continue;
-                }
-                if (tls) ThreadPool.QueueUserWorkItem(HandleTls, client);
-                else ThreadPool.QueueUserWorkItem(HandleHttp, client);
+                listeners.Clear();
             }
+            Log("本地反代已停止");
         }
 
         void HandleTls(object state)
@@ -123,14 +176,6 @@ namespace GitHubAccel
                     return;
                 }
 
-                // 把 ALPN 改写成只含 http/1.1：避免浏览器把 github.com 的请求「连接合并」到
-                // 已打开的 Fastly 连接（raw/githubassets 等 TLS 证书 SAN 也覆盖 github.com）上，
-                // 否则会被直通到 Fastly 返回 500 Domain Not Found。
-                int sendLen;
-                byte[] sendBuf = SniParser.ForceHttp11(buf, len, out sendLen);
-                if (!object.ReferenceEquals(sendBuf, buf) && Interlocked.Exchange(ref alpnDroppedLogged, 1) == 0)
-                    Log("已对 " + host + " 强制使用 HTTP/1.1，避免浏览器连接合并复用到 Fastly 导致「未知域名」");
-
                 TcpClient target = ConnectWithRetry(host, 443);
                 if (target == null)
                 {
@@ -143,7 +188,7 @@ namespace GitHubAccel
                     cs.ReadTimeout = Timeout.Infinite;
                     target.NoDelay = true;
                     NetworkStream ts = target.GetStream();
-                    ts.Write(sendBuf, 0, sendLen);
+                    ts.Write(buf, 0, len);
                     ts.Flush();
                     Relay(client, cs, target, ts);
                 }
@@ -153,8 +198,9 @@ namespace GitHubAccel
                     CloseQuietly(client);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Log("TLS 转发异常：" + ex.Message);
                 CloseQuietly(client);
             }
         }
@@ -221,8 +267,9 @@ namespace GitHubAccel
                     CloseQuietly(client);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Log("HTTP 转发异常：" + ex.Message);
                 CloseQuietly(client);
             }
         }
