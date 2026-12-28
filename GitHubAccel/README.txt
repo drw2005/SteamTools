@@ -13,9 +13,12 @@ GitHub 加速（便携版）— 使用说明
 【怎么用】
 1. 解压到任意目录（不需要安装）。
 2. 右键 GitHubAccel.exe →「以管理员身份运行」（程序也会自动请求管理员权限）。
-3. 点击「启动加速」。状态变成「加速中」即可正常使用浏览器、git clone/pull、下载 Release 等。
-4. 点窗口最小化或关闭按钮(×)会缩到右下角系统托盘，加速继续运行；双击托盘图标可恢复窗口。
-5. 不用时在托盘图标上右键选「退出」（或点「停止加速」），会自动停止转发并恢复 hosts。
+3. 点顶部蓝色大按钮「启动加速」。按钮变成红色「停止加速」、左上角显示「● 加速中」和运行计时，即可正常使用浏览器、git clone/pull、下载 Release 等。
+4. 主界面有两个标签页：
+   - 「GitHub 加速」：显示当前状态摘要（加速域名数、hosts 是否写入、本地反代 443/80 是否监听）、加速域名清单（每个域名对应的本机回环 IP）和运行日志。
+   - 「网络检测」：点「开始检测」逐项检查 hosts 是否写入、本机 443/80 端口、github.com 的 DNS 是否指向本机、以及 github.com / api.github.com / raw.githubusercontent.com / codeload.github.com / gist.github.com / ghcr.io / github.githubassets.com 的 HTTPS 是否可用（每项显示 ✔ 正常 / ✘ 失败 与耗时）。
+5. 点窗口最小化或关闭按钮(×)会缩到右下角系统托盘，加速继续运行；双击托盘图标（或右键选「显示窗口」）恢复窗口。
+6. 托盘图标右键菜单可直接「启动加速 / 停止加速」或「退出」；退出时自动停止转发并恢复 hosts。
 
 【加速了哪些域名】
 github.com、www.github.com、api.github.com、gist.github.com、codeload.github.com、uploads.github.com、
@@ -32,7 +35,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 3. 全程不解密 TLS、不安装根证书，所以不会有证书警告；监听只绑回环地址，局域网内其它机器访问不到。
 4. 写入/移除 hosts 后会自动刷新系统 DNS 解析缓存，一般不用手动 ipconfig /flushdns。
 5. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；连接接入用异步回调，不额外常驻线程。退出后不残留进程，各回环地址的 443/80 端口立即释放。
-6. 日志会同时写入程序目录的 GitHubAccel.log（超过 512KB 自动滚动为 .old），窗口缩到托盘或打不开时可直接看日志排查。
+6. 日志会同时写入程序目录的 GitHubAccel.log（超过 512KB 自动滚动为 .old；用系统默认编码 GBK 写入，Win7 记事本可直接打开；若目录里有旧版遗留的 UTF-8 无 BOM 日志，会自动改名为 GitHubAccel.log.utf8old），窗口缩到托盘或打不开时可直接看日志排查，也可点窗口右上角的「打开日志」。
 
 【常见问题】
 1. 启动失败提示端口被占用：可能 443 被其他代理/服务占用，先关闭占用程序再试。
@@ -42,6 +45,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 5. 恢复原始 hosts：程序目录下的 hosts.backup 是最开始自动备份的原文件，可手动复制回 C:\Windows\System32\drivers\etc\hosts。
 6. 本机访问 GitHub 时通时不通：程序会并发尝试多个 IP 并刷新解析缓存，但如果整个网络都不通，请稍后再试。
 7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：根因是浏览器把 github.com 的请求通过 HTTP/2 连接合并复用到 raw.githubusercontent.com / githubassets 等 Fastly 连接上（Fastly 证书 SAN 也覆盖 github.com）。本版本已让每个域名使用独立回环 IP，从根上避免跨域名合并；如果刚启动加速时仍遇到，是浏览器在加速前就建立好的旧连接还在被复用，退出浏览器（任务管理器里结束所有浏览器进程）重开一次即可。之后可在程序目录 GitHubAccel.log 查看解析与连接记录（含被剔除的节点）。也可在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。程序每次写入/移除 hosts 都会自动刷新系统 DNS 缓存，系统层面不需要手动 ipconfig /flushdns。
+8. 怎么确认加速是否生效：在程序「网络检测」标签页点「开始检测」，看 hosts、端口、DNS 和各 GitHub 域名 HTTPS 是否全部显示「✔ 正常」；也可以打开 cmd 执行 ping github.com（应显示 127.0.0.x）和 curl -I https://github.com（应返回 200/301）。
 
 【源码】
-源码在仓库 GitHubAccel 目录（src/ 下 5 个 C# 文件 + assets/make_icon.py 图标生成脚本），用系统自带的 .NET Framework csc 即可编译（build.bat），无第三方依赖。
+源码在仓库 GitHubAccel 目录（src/ 下 6 个 C# 文件 + assets/make_icon.py 图标生成脚本），用系统自带的 .NET Framework csc 即可编译（build.bat），无第三方依赖。
