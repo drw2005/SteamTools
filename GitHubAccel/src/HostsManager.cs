@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace GitHubAccel
@@ -52,7 +53,8 @@ namespace GitHubAccel
                 }
                 sb.Append(EndMarker).Append("\r\n");
                 WriteAll(sb.ToString());
-                if (log != null) log("已写入 hosts（" + domains.Length + " 个域名 -> 127.0.0.1）");
+                FlushDnsCache();
+                if (log != null) log("已写入 hosts（" + domains.Length + " 个域名 -> 127.0.0.1），已刷新系统 DNS 缓存");
             }
         }
 
@@ -66,7 +68,8 @@ namespace GitHubAccel
                 string cleaned = StripBlock(text);
                 if (cleaned == text) return false;
                 WriteAll(cleaned);
-                if (log != null) log("已从 hosts 移除加速条目");
+                FlushDnsCache();
+                if (log != null) log("已从 hosts 移除加速条目，已刷新系统 DNS 缓存");
                 return true;
             }
         }
@@ -79,6 +82,15 @@ namespace GitHubAccel
                 return text.IndexOf(BeginMarker, StringComparison.Ordinal) >= 0;
             }
             catch { return false; }
+        }
+
+        [DllImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache")]
+        static extern int DnsFlushResolverCache();
+
+        /// <summary>通知 Windows 刷新系统 DNS 解析缓存（等同 ipconfig /flushdns），让 hosts 改动立刻生效或失效。</summary>
+        public static void FlushDnsCache()
+        {
+            try { DnsFlushResolverCache(); } catch { }
         }
 
         static void WriteAll(string content)

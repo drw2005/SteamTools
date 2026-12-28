@@ -30,7 +30,8 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 1. 程序把上面这些域名在 hosts 里指向 127.0.0.1（改动前会备份原 hosts 到程序目录 hosts.backup）。
 2. 程序在本机 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 4 个国内 DoH 节点（阿里 223.5.5.5 / 223.6.6.6、腾讯 DNSPod 1.12.12.12 / 120.53.53.53）并行解析，并追加按域名严格匹配的 GitHub 官方实测 IP（github.com、api.github.com、codeload.github.com、raw.githubusercontent.com 等各不相同）。解析出的候选 IP 会先做一次 HTTPS HEAD 探测：返回 Fastly「500 Domain Not Found」的节点、以及 api.github.com 上指向 Web 前端的节点一律剔除；有已验证可用的节点时只使用它们。随后并发连接所有候选 IP，谁先连上就用谁，6 秒内全部连不上则清缓存重解析再试一轮。
 3. 全程不解密 TLS、不安装根证书，所以不会有证书警告。
-4. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；多连接转发时线程数会短暂上升后回落。退出后不残留进程，443/80 端口立即释放。
+4. 写入/移除 hosts 后会自动刷新系统 DNS 解析缓存，一般不用手动 ipconfig /flushdns，也不用为此退出浏览器重开。
+5. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；多连接转发时线程数会短暂上升后回落。退出后不残留进程，443/80 端口立即释放。
 
 【常见问题】
 1. 启动失败提示端口被占用：可能 443 被其他代理/服务占用，先关闭占用程序再试。
@@ -39,7 +40,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 4. 程序异常退出后 hosts 里残留了条目：重新运行程序点一次「启动加速」再「停止加速」即可清理；或执行 GitHubAccel.exe --clean（需管理员）。
 5. 恢复原始 hosts：程序目录下的 hosts.backup 是最开始自动备份的原文件，可手动复制回 C:\Windows\System32\drivers\etc\hosts。
 6. 本机访问 GitHub 时通时不通：程序会并发尝试多个 IP 并刷新解析缓存，但如果整个网络都不通，请稍后再试。
-7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：说明浏览器没有走本机加速（它用的是加速前缓存的 IP 或自己的 DNS）。请完全退出浏览器（含后台进程）重新打开，并关闭浏览器的安全 DNS / 系统代理；也可以在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。
+7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：先 Ctrl+F5 强制刷新；仍不行再检查浏览器是否偏走了自己的 DNS（关闭安全 DNS / 系统代理），或完全退出浏览器重开；也可在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。程序每次写入/移除 hosts 都会自动刷新系统 DNS 缓存，系统层面不需要手动 ipconfig /flushdns。
 
 【源码】
 源码在仓库 GitHubAccel 目录（src/ 下 5 个 C# 文件 + assets/make_icon.py 图标生成脚本），用系统自带的 .NET Framework csc 即可编译（build.bat），无第三方依赖。
