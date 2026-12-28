@@ -79,8 +79,8 @@ namespace GitHubAccel
         Label lblSub;
         SoftButton btnToggle;
         Panel sepLinks;
-        FlatLinkButton btnLog;
-        FlatLinkButton btnHosts;
+        LinkText btnLog;
+        LinkText btnHosts;
 
         // Tab 1：加速
         TabControl tabs;
@@ -217,12 +217,12 @@ namespace GitHubAccel
             sepLinks.BackColor = Color.FromArgb(209, 209, 209);
             sepLinks.TabStop = false;
 
-            btnLog = new FlatLinkButton(TopBack);
+            btnLog = new LinkText(TopBack);
             btnLog.Text = "打开日志";
             btnLog.Font = new Font("Microsoft YaHei", 9F);
             btnLog.Click += delegate { OpenPath(LogFilePath()); };
 
-            btnHosts = new FlatLinkButton(TopBack);
+            btnHosts = new LinkText(TopBack);
             btnHosts.Text = "查看 hosts";
             btnHosts.Font = new Font("Microsoft YaHei", 9F);
             btnHosts.Click += delegate
@@ -966,20 +966,20 @@ namespace GitHubAccel
 
     /// <summary>
     /// 透明文字按钮（对应 Win10 版 TransparentButton）：默认无底色，悬停/按下显示浅灰圆角底。
+    /// 继承 Control 而非 Button，避免 Button 主题在控件边缘留下额外的焦点/边框像素。
     /// </summary>
-    sealed class FlatLinkButton : Button
+    sealed class LinkText : Control
     {
         readonly Color panelBack;
         bool hover;
         bool pressed;
 
-        public FlatLinkButton(Color panelBack)
+        public LinkText(Color panelBack)
         {
             this.panelBack = panelBack;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.StandardClick, true);
             BackColor = panelBack;
             ForeColor = Color.FromArgb(26, 26, 26);
             Cursor = Cursors.Hand;
