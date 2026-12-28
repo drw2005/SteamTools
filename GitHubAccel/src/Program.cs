@@ -206,13 +206,13 @@ namespace GitHubAccel
             lblSub.ForeColor = SubtleGray;
             lblSub.BackColor = Color.Transparent;
 
-            // 主按钮：借鉴 Win10 裁剪版 Fluent 样式——启动为实心蓝色强调按钮，加速中为浅色中性按钮（内嵌运行计时徽章）
+            // 主按钮：借鉴 Win10 裁剪版 Fluent 样式——启动为灰色半透明按钮（方案 A），加速中为浅色中性按钮（内嵌运行计时徽章）
             btnToggle = new SoftButton(TopBack);
             btnToggle.Text = "启动加速";
             btnToggle.Font = new Font("Microsoft YaHei", 10.5F, FontStyle.Bold);
             btnToggle.Click += delegate { ToggleAccel(); };
 
-            // 主按钮右侧的竖线分隔与两个透明文字按钮（对齐 Win10 版 ActionContent 排布）
+            // 主按钮右侧的竖线分隔与两个透明文字按钮（对齐 Win10 版 ActionContent 排布；顺序为「查看 hosts」「打开日志」）
             sepLinks = new Panel();
             sepLinks.BackColor = Color.FromArgb(209, 209, 209);
             sepLinks.TabStop = false;
@@ -252,7 +252,7 @@ namespace GitHubAccel
             if (w <= 0 || h <= 0) return;
             int right = w - 24;
 
-            // 按文字实际像素宽度排布：主按钮（启动/停止+计时徽章）在最左，右侧依次 竖线 / 打开日志 / 查看 hosts
+            // 按文字实际像素宽度排布：主按钮（启动/停止+计时徽章）在最左，右侧依次 竖线 / 查看 hosts / 打开日志
             Size sLog = TextRenderer.MeasureText(btnLog.Text, btnLog.Font, new Size(1000, 100),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
             Size sHosts = TextRenderer.MeasureText(btnHosts.Text, btnHosts.Font, new Size(1000, 100),
@@ -266,16 +266,16 @@ namespace GitHubAccel
             int gap = 10;
             int sepW = 1;
 
-            int total = btnW + gap + sepW + gap + wLog + 4 + wHosts;
+            int total = btnW + gap + sepW + gap + wHosts + 4 + wLog;
             int x = right - total;
 
             btnToggle.SetBounds(x, (h - btnH) / 2, btnW, btnH);
             x += btnW + gap;
             sepLinks.SetBounds(x, (h - 18) / 2, sepW, 18);
             x += sepW + gap;
-            btnLog.SetBounds(x, (h - linkH) / 2, wLog, linkH);
-            x += wLog + 4;
             btnHosts.SetBounds(x, (h - linkH) / 2, wHosts, linkH);
+            x += wHosts + 4;
+            btnLog.SetBounds(x, (h - linkH) / 2, wLog, linkH);
 
             int leftLimit = btnToggle.Left - 18;
             lblStatus.SetBounds(20, 12, Math.Max(80, leftLimit - 20), 34);
@@ -729,14 +729,21 @@ namespace GitHubAccel
 
     /// <summary>
     /// 主操作按钮：对齐 Win10 裁剪版的 Fluent 按钮样式。
-    /// 启动加速时为实心蓝色强调按钮（白字、闪电图标）；加速中为浅色中性按钮（深色字、停止方块图标），
+    /// 启动加速时为灰色半透明主按钮（深色字与闪电图标，方案 A）；加速中为浅色中性按钮（深色字、停止方块图标），
     /// 文字右侧内嵌运行计时徽章。圆角 4px，带悬停/按下/禁用状态反馈。
     /// </summary>
     sealed class SoftButton : Button
     {
-        static readonly Color AccentFill = Color.FromArgb(0, 95, 184);
-        static readonly Color AccentHover = Color.FromArgb(25, 111, 196);
-        static readonly Color AccentPressed = Color.FromArgb(0, 62, 146);
+        // 启动按钮采用方案 A「轻灰半透明」：用带 alpha 的黑色叠在面板底色 #F6F8FA 上，
+        // 合成色约 #DDDFE1（默认）/ 悬停加深 / 按下再深；图标与文字为深色 #1A1A1A。
+        static readonly Color AccentFill = Color.FromArgb(26, 0, 0, 0);
+        static readonly Color AccentHover = Color.FromArgb(41, 0, 0, 0);
+        static readonly Color AccentPressed = Color.FromArgb(56, 0, 0, 0);
+        static readonly Color AccentBorder = Color.FromArgb(36, 0, 0, 0);
+        static readonly Color AccentFore = Color.FromArgb(26, 26, 26);
+        static readonly Color AccentDisabledFill = Color.FromArgb(16, 0, 0, 0);
+        static readonly Color AccentDisabledBorder = Color.FromArgb(26, 0, 0, 0);
+        static readonly Color AccentDisabledFore = Color.FromArgb(150, 150, 150);
         static readonly Color NeutralFill = Color.White;
         static readonly Color NeutralHover = Color.FromArgb(243, 243, 243);
         static readonly Color NeutralPressed = Color.FromArgb(236, 236, 236);
@@ -763,7 +770,7 @@ namespace GitHubAccel
             TabStop = true;
         }
 
-        /// <summary>true=实心蓝色强调按钮（启动加速）；false=浅色中性按钮（停止加速）。</summary>
+        /// <summary>true=灰色半透明主按钮（启动加速）；false=浅色中性按钮（停止加速）。</summary>
         public bool Accent
         {
             get { return accent; }
@@ -861,9 +868,9 @@ namespace GitHubAccel
             Color fill, border, fore;
             if (accent)
             {
-                fill = !Enabled ? Color.FromArgb(170, 170, 170) : pressed ? AccentPressed : hover ? AccentHover : AccentFill;
-                border = fill;
-                fore = Color.White;
+                fill = !Enabled ? AccentDisabledFill : pressed ? AccentPressed : hover ? AccentHover : AccentFill;
+                border = !Enabled ? AccentDisabledBorder : AccentBorder;
+                fore = !Enabled ? AccentDisabledFore : AccentFore;
             }
             else
             {
