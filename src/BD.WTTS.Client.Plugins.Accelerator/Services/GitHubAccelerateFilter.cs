@@ -96,8 +96,8 @@ internal static class GitHubAccelerateFilter
 
     /// <summary>
     /// 在服务端规则基础上做两处修正：
-    /// 1. github.dev 的规则把 SNI 伪装成 github.com，但 github.dev 上游（微软）对 SNI=github.com 返回
-    ///    Kubernetes Ingress 默认证书，反代证书校验失败返回 502。改为按自身域名发送 SNI。
+    /// 1. github.dev 的服务端规则 FakeServerName 为空（不发送 SNI），而 github.dev 上游（微软）在无 SNI 时
+    ///    返回 Kubernetes Ingress 默认自签证书，反代证书校验失败返回 502。改为按自身域名发送 SNI。
     /// 2. 追加规则里缺失的 codeload / gist raw / pkg-containers / ghcr.io 加速域名。
     /// </summary>
     static void Patch(List<AccelerateProjectGroupDTO> groups)
@@ -130,7 +130,9 @@ internal static class GitHubAccelerateFilter
                 Port = 443,
                 MatchDomainNames = domain,
                 ListenDomainNames = domain,
-                ForwardDomainNames = string.Empty,
+                // ProxyType.Local 时 ForwardDomainNames 即实际连接目标：填域名本身，由反代在 Hosts 模式下
+                // 用 DoH 解析真实 IP（留空会导致 DnsEndPoint host 为空、反代 502）。
+                ForwardDomainNames = domain,
                 FakeServerName = "@domain",
                 ProxyType = ProxyType.Local,
                 Checked = true,
@@ -177,10 +179,10 @@ internal static class GitHubAccelerateFilter
             if (string.Equals(domain.Trim(), "github.dev", StringComparison.OrdinalIgnoreCase))
                 isGithubDev = true;
 
-        if (isGithubDev && !string.IsNullOrEmpty(item.FakeServerName) &&
-            !string.Equals(item.FakeServerName, "@domain", StringComparison.OrdinalIgnoreCase))
+        if (isGithubDev && !string.Equals(item.FakeServerName, "@domain", StringComparison.OrdinalIgnoreCase))
         {
-            // 不再伪装成 github.com，按实际域名发送 SNI，上游返回的 github.dev 证书才能通过校验。
+            // 服务端规则 FakeServerName 为空（不发 SNI）或伪装成 github.com，上游都会返回假证书；
+            // 按实际域名发送 SNI，上游才会返回 github.dev 的 DigiCert 证书并通过校验。
             item.FakeServerName = "@domain";
         }
 

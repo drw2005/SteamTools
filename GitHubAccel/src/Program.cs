@@ -83,6 +83,8 @@ namespace GitHubAccel
 
         // Tab 1：加速
         TabControl tabs;
+        TabPage tab1;
+        TabPage tab2;
         Label lblAccelSummary;
         ListView lvDomains;
         TextBox txtLog;
@@ -160,6 +162,9 @@ namespace GitHubAccel
 
             Shown += delegate
             {
+                LayoutTopPanel();
+                LayoutTab1();
+                LayoutTab2();
                 UpdateUiState();
                 Log("就绪。点击右上角「启动加速」后，会写入 hosts 并启动本地 443/80 转发。");
                 Log("日志同时写入：" + LogFilePath());
@@ -188,22 +193,18 @@ namespace GitHubAccel
             };
 
             lblStatus = new Label();
-            lblStatus.SetBounds(20, 14, 460, 32);
             lblStatus.Font = new Font("Microsoft YaHei", 14F, FontStyle.Bold);
             lblStatus.Text = "● 未启动";
             lblStatus.ForeColor = FailRed;
             lblStatus.BackColor = Color.Transparent;
 
             lblSub = new Label();
-            lblSub.SetBounds(22, 52, 520, 22);
             lblSub.Font = new Font("Microsoft YaHei", 9F);
             lblSub.Text = "仅加速 GitHub（" + Program.Domains.Length + " 个域名），不改系统代理";
             lblSub.ForeColor = SubtleGray;
             lblSub.BackColor = Color.Transparent;
 
             btnToggle = new Button();
-            btnToggle.SetBounds(ClientSize.Width - 190, 20, 166, 44);
-            btnToggle.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnToggle.Text = "启动加速";
             btnToggle.Font = new Font("Microsoft YaHei", 11F, FontStyle.Bold);
             btnToggle.FlatStyle = FlatStyle.Flat;
@@ -214,8 +215,6 @@ namespace GitHubAccel
             btnToggle.Click += delegate { ToggleAccel(); };
 
             btnLog = new Button();
-            btnLog.SetBounds(ClientSize.Width - 190, 68, 76, 20);
-            btnLog.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnLog.Text = "打开日志";
             btnLog.FlatStyle = FlatStyle.Flat;
             btnLog.FlatAppearance.BorderSize = 0;
@@ -226,8 +225,6 @@ namespace GitHubAccel
             btnLog.Click += delegate { OpenPath(LogFilePath()); };
 
             btnHosts = new Button();
-            btnHosts.SetBounds(ClientSize.Width - 110, 68, 86, 20);
-            btnHosts.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnHosts.Text = "查看 hosts";
             btnHosts.FlatStyle = FlatStyle.Flat;
             btnHosts.FlatAppearance.BorderSize = 0;
@@ -246,6 +243,23 @@ namespace GitHubAccel
             pnlTop.Controls.Add(btnToggle);
             pnlTop.Controls.Add(btnLog);
             pnlTop.Controls.Add(btnHosts);
+
+            // 不用 Anchor：控件在父容器还没完成布局（Width=0/默认值）时就设 Anchor，
+            // WinForms 会按当时的父宽度算锚定偏移，父容器变宽后按钮被推到窗口右侧外面看不见。
+            // 改为在 Resize 时按实际宽度重新摆放。
+            pnlTop.Resize += delegate { LayoutTopPanel(); };
+            LayoutTopPanel();
+        }
+
+        void LayoutTopPanel()
+        {
+            int w = pnlTop.ClientSize.Width;
+            if (w <= 0) return;
+            lblStatus.SetBounds(20, 12, Math.Max(80, w - 240), 34);
+            lblSub.SetBounds(22, 52, Math.Max(80, w - 240), 22);
+            btnToggle.SetBounds(w - 190, 20, 166, 44);
+            btnLog.SetBounds(w - 190, 66, 80, 22);
+            btnHosts.SetBounds(w - 104, 66, 80, 22);
         }
 
         void BuildTabs()
@@ -256,18 +270,14 @@ namespace GitHubAccel
             tabs.Padding = new Point(14, 6);
 
             // ---------- Tab 1: GitHub 加速 ----------
-            TabPage tab1 = new TabPage("GitHub 加速");
+            tab1 = new TabPage("GitHub 加速");
             tab1.BackColor = Color.White;
 
             lblAccelSummary = new Label();
-            lblAccelSummary.SetBounds(14, 10, 720, 20);
-            lblAccelSummary.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             lblAccelSummary.ForeColor = SubtleGray;
             lblAccelSummary.Text = "";
 
             lvDomains = new ListView();
-            lvDomains.SetBounds(14, 36, 732, 150);
-            lvDomains.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             lvDomains.View = View.Details;
             lvDomains.FullRowSelect = true;
             lvDomains.GridLines = true;
@@ -284,8 +294,6 @@ namespace GitHubAccel
             lblLogTitle.ForeColor = SubtleGray;
 
             txtLog = new TextBox();
-            txtLog.SetBounds(14, 214, 732, 232);
-            txtLog.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             txtLog.Multiline = true;
             txtLog.ReadOnly = true;
             txtLog.ScrollBars = ScrollBars.Vertical;
@@ -297,20 +305,17 @@ namespace GitHubAccel
             tab1.Controls.Add(lvDomains);
             tab1.Controls.Add(lblLogTitle);
             tab1.Controls.Add(txtLog);
+            tab1.Resize += delegate { LayoutTab1(); };
 
             // ---------- Tab 2: 网络检测 ----------
-            TabPage tab2 = new TabPage("网络检测");
+            tab2 = new TabPage("网络检测");
             tab2.BackColor = Color.White;
 
             Label lblNetHint = new Label();
-            lblNetHint.SetBounds(14, 12, 620, 20);
-            lblNetHint.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             lblNetHint.ForeColor = SubtleGray;
-            lblNetHint.Text = "检测加速是否生效：检查 hosts 与本地端口，再经本机加速访问 GitHub 常用域名（先启动加速再检测）。";
+            lblNetHint.Text = "先点右上角「启动加速」，再点右侧「开始检测」。";
 
             btnNetTest = new Button();
-            btnNetTest.SetBounds(650, 6, 96, 30);
-            btnNetTest.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             btnNetTest.Text = "开始检测";
             btnNetTest.FlatStyle = FlatStyle.Flat;
             btnNetTest.FlatAppearance.BorderColor = Color.FromArgb(200, 200, 200);
@@ -319,8 +324,6 @@ namespace GitHubAccel
             btnNetTest.Click += delegate { RunNetworkTest(); };
 
             lvNet = new ListView();
-            lvNet.SetBounds(14, 44, 732, 402);
-            lvNet.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             lvNet.View = View.Details;
             lvNet.FullRowSelect = true;
             lvNet.GridLines = true;
@@ -335,9 +338,29 @@ namespace GitHubAccel
             tab2.Controls.Add(lblNetHint);
             tab2.Controls.Add(btnNetTest);
             tab2.Controls.Add(lvNet);
+            tab2.Resize += delegate { LayoutTab2(); };
 
             tabs.TabPages.Add(tab1);
             tabs.TabPages.Add(tab2);
+            tabs.Resize += delegate { LayoutTab1(); LayoutTab2(); };
+        }
+
+        void LayoutTab1()
+        {
+            int w = tab1.ClientSize.Width, h = tab1.ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+            lblAccelSummary.SetBounds(14, 10, Math.Max(80, w - 28), 20);
+            lvDomains.SetBounds(14, 36, Math.Max(200, w - 28), 150);
+            txtLog.SetBounds(14, 214, Math.Max(200, w - 28), Math.Max(60, h - 214 - 12));
+        }
+
+        void LayoutTab2()
+        {
+            int w = tab2.ClientSize.Width, h = tab2.ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+            lblNetHint.SetBounds(14, 13, Math.Max(80, w - 150), 20);
+            btnNetTest.SetBounds(Math.Max(14 + 120, w - 96 - 12), 6, 96, 30);
+            lvNet.SetBounds(14, 44, Math.Max(200, w - 28), Math.Max(80, h - 44 - 10));
         }
 
         void BuildTray()
