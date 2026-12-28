@@ -14,7 +14,8 @@ GitHub 加速（便携版）— 使用说明
 1. 解压到任意目录（不需要安装）。
 2. 右键 GitHubAccel.exe →「以管理员身份运行」（程序也会自动请求管理员权限）。
 3. 点击「启动加速」。状态变成「加速中」即可正常使用浏览器、git clone/pull、下载 Release 等。
-4. 不用时点击「停止加速」或直接退出程序，会自动恢复 hosts。
+4. 点窗口最小化或关闭按钮(×)会缩到右下角系统托盘，加速继续运行；双击托盘图标可恢复窗口。
+5. 不用时在托盘图标上右键选「退出」（或点「停止加速」），会自动停止转发并恢复 hosts。
 
 【加速了哪些域名】
 github.com、www.github.com、api.github.com、gist.github.com、codeload.github.com、

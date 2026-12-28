@@ -79,6 +79,18 @@ public sealed partial class MainWindow : ReactiveAppWindow<MainWindowViewModel>
         if (args.Property != IsVisibleProperty && args.Property != WindowStateProperty && args.Property != IsActiveProperty)
             return;
 
+        // 点最小化按钮时也隐藏到系统托盘，加速在后台继续；从托盘恢复见 App.RestoreMainWindow
+        if (args.Property == WindowStateProperty &&
+            WindowState == WindowState.Minimized &&
+            GeneralSettings.TrayIcon.Value)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (WindowState == WindowState.Minimized)
+                    Hide();
+            });
+        }
+
         pendingInventoryRelease?.Dispose();
         pendingInventoryRelease = null;
         var visible = IsVisible && WindowState != WindowState.Minimized;

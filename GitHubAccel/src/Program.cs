@@ -65,6 +65,8 @@ namespace GitHubAccel
         NotifyIcon tray;
         bool running;
         bool busy;
+        bool exiting;
+        bool trayTipShown;
 
         public MainForm()
         {
@@ -123,22 +125,39 @@ namespace GitHubAccel
             ToolStripMenuItem miShow = new ToolStripMenuItem("显示窗口");
             miShow.Click += delegate { ShowWindow(); };
             ToolStripMenuItem miExit = new ToolStripMenuItem("退出");
-            miExit.Click += delegate { Close(); };
+            miExit.Click += delegate { exiting = true; Close(); };
             menu.Items.Add(miShow);
             menu.Items.Add(miExit);
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { ShowWindow(); };
             tray.Visible = true;
 
-            FormClosing += delegate
+            FormClosing += delegate (object sender, FormClosingEventArgs e)
             {
+                // 用户点关闭按钮(×)时隐藏到托盘、保持加速；只有托盘菜单「退出」才真正退出并恢复 hosts
+                if (!exiting && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    HideToTray();
+                    return;
+                }
                 if (running) StopAccel(false);
                 try { tray.Visible = false; tray.Dispose(); } catch { }
+            };
+
+            // 点最小化按钮时也隐藏到右下角托盘
+            Resize += delegate
+            {
+                if (!exiting && Visible && WindowState == FormWindowState.Minimized)
+                {
+                    HideToTray();
+                }
             };
 
             Shown += delegate
             {
                 Log("就绪。点击「启动加速」后，会写入 hosts 并启动本地 443/80 转发。");
+                Log("关闭或最小化窗口会缩到右下角托盘，加速继续运行；真正退出请用托盘图标右键菜单的「退出」。");
                 if (HostsManager.HasBlock())
                 {
                     Log("检测到 hosts 中残留上次的加速条目，启动时会自动覆盖清理。");
@@ -148,9 +167,23 @@ namespace GitHubAccel
 
         void ShowWindow()
         {
+            if (WindowState == FormWindowState.Minimized)
+                WindowState = FormWindowState.Normal;
             Show();
-            WindowState = FormWindowState.Normal;
             Activate();
+            BringToFront();
+        }
+
+        void HideToTray()
+        {
+            Hide();
+            if (trayTipShown) return;
+            trayTipShown = true;
+            try
+            {
+                tray.ShowBalloonTip(2000, "GitHub 加速", "已最小化到右下角托盘，加速仍在运行。右键托盘图标可退出。", ToolTipIcon.Info);
+            }
+            catch { }
         }
 
         void StartAccel()
