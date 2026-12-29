@@ -20,7 +20,7 @@
    - 「网络检测」：点「开始检测」逐项检查 hosts 是否写入、本机 443/80 端口、github.com 的 DNS 是否指向本机、以及 github.com / api.github.com / raw.githubusercontent.com / codeload.github.com / gist.github.com / ghcr.io / github.githubassets.com 的 HTTPS 是否可用（每项显示 ✔ 正常 / ✘ 失败 与耗时）。
 5. 点窗口最小化或关闭按钮(×)会缩到右下角系统托盘，加速继续运行；双击托盘图标（或右键选「显示窗口」）恢复窗口。
 6. 托盘图标右键菜单可直接「启动加速 / 停止加速」、「卸载根证书」或「退出」；退出时自动停止转发并恢复 hosts。
-7. 首次点「启动加速」时会弹出 Windows 安全警告，询问是否信任证书颁发机构「GitHubAccel Local CA」，点「是」即可（只用于 *.githubusercontent.com 图片/资源域名的本地证书通道，见下文）；点「否」则本次图片域名退回透传。停止加速和退出都不删除该根证书，想移除随时用托盘菜单的「卸载根证书」。
+7. 首次点「启动加速」时程序会自动把本地根证书「GitHubAccel Local CA」加入「当前用户 → 受信任的根证书颁发机构」（实测一般静默完成；若系统弹出安全确认框，点「是」即可），它只用于 *.githubusercontent.com 图片/资源域名的本地证书通道（见下文）。若安装失败或未被信任，本次图片域名会自动退回透传。停止加速和退出都不删除该根证书，想移除随时用托盘菜单的「卸载根证书」。
 
 【加速了哪些域名】
 github.com、www.github.com、api.github.com、gist.github.com、codeload.github.com、uploads.github.com、
@@ -49,7 +49,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 6.1 点进某个 GitHub 项目时偶尔卡几秒、刷新后又正常：旧版在解析缓存（5 分钟）到期时会让请求同步等待 DoH 查询和 IP 探测（最多约 6 秒），且某个域名连接失败会清空所有域名的缓存。新版已改为：缓存 30 分钟、过期先返回旧结果并后台刷新、启动时预热全部域名、拿到第一个可用 IP 即返回、重试只清当前域名缓存、记住实际连通的 IP 优先使用、提高线程池最小线程数，已消除该卡顿来源。
 7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：根因是浏览器把 github.com 的请求通过 HTTP/2 连接合并复用到 raw.githubusercontent.com / githubassets 等 Fastly 连接上（Fastly 证书 SAN 也覆盖 github.com）。本版本已让每个域名使用独立回环 IP，从根上避免跨域名合并；如果刚启动加速时仍遇到，是浏览器在加速前就建立好的旧连接还在被复用，退出浏览器（任务管理器里结束所有浏览器进程）重开一次即可。之后可在程序目录 GitHubAccel.log 查看解析与连接记录（含被剔除的节点）。也可在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。程序每次写入/移除 hosts 都会自动刷新系统 DNS 缓存，系统层面不需要手动 ipconfig /flushdns。
 8. 怎么确认加速是否生效：在程序「网络检测」标签页点「开始检测」，看 hosts、端口、DNS 和各 GitHub 域名 HTTPS 是否全部显示「✔ 正常」；也可以打开 cmd 执行 ping github.com（应显示 127.0.0.x）和 curl -I https://github.com（应返回 200/301）。
-9. 首次启动加速弹出「安全警告」：发布者显示 GitHubAccel Local CA，这是程序内嵌的本地根证书，只用于 *.githubusercontent.com 图片域名的本地证书转发，点「是」继续；不想装就点「否」，图片域名会退回透传。之后可在托盘右键「卸载根证书」彻底移除。
+9. 根证书会不会弹框：首次「启动加速」时程序会自动把内嵌的本地根证书（GitHubAccel Local CA，只用于 *.githubusercontent.com 图片域名的本地证书转发）加入「当前用户 → 受信任的根证书颁发机构」，通常静默完成；如果 Windows 弹出安全确认框，点「是」继续，点「否」则图片域名退回透传。之后可在托盘右键「卸载根证书」彻底移除。
 10. 项目页里图片仍打叉：先重启一次浏览器（让它丢掉加速前的旧连接/旧证书校验缓存）再开项目页；仍不行就看程序目录 GitHubAccel.log，应有「图片域名通道已启用」以及「图片通道异常/中断」等记录。
 
 【源码】
