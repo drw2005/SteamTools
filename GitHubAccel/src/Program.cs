@@ -876,12 +876,15 @@ namespace GitHubAccel
             else
             {
                 fore = disabled ? Color.FromArgb(150, 150, 150) : NeutralFore;
-                Color fill = disabled ? Color.FromArgb(248, 248, 248) : pressed ? NeutralPressed : hover ? NeutralHover : NeutralFill;
                 PaintShadow(g, faceH);
-                using (GraphicsPath path = RoundRect(r, 4))
+                // 边框用“外层圆角填充 + 内层圆角填充”留出 1px 环，避免用 Pen 描边时在圆角处留下方形深色线
+                Rectangle ri = new Rectangle(1, r.Y + 1, r.Width - 2, r.Height - 2);
+                using (GraphicsPath outer = RoundRect(r, 4))
+                using (GraphicsPath inner = RoundRect(ri, 3))
                 {
-                    using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
-                    using (Pen p = new Pen(NeutralBorder, 1f)) g.DrawPath(p, path);
+                    using (SolidBrush bo = new SolidBrush(NeutralBorder)) g.FillPath(bo, outer);
+                    Color fill = disabled ? Color.FromArgb(248, 248, 248) : pressed ? NeutralPressed : hover ? NeutralHover : NeutralFill;
+                    using (SolidBrush bi = new SolidBrush(fill)) g.FillPath(bi, inner);
                 }
             }
 
@@ -957,17 +960,21 @@ namespace GitHubAccel
         /// <summary>
         /// 方案 A 灰色半透明按钮的"浮起"画法：在面板底色上叠带 alpha 的黑色，
         /// 用上浅下深的垂直渐变 + 顶部柔和高光 + 底部外投影 + 1px 顶边高光线做出凸起感；
+        /// 边框用“外层圆角填充 + 内层圆角填充”留出 1px 环（不用 Pen 描边，避免圆角处出现方形深色边线）；
         /// 按下时去掉投影与高光、改为上深下浅（配合下沉 1px），读出被压下去的感觉。
         /// </summary>
         void PaintRaisedFace(Graphics g, Rectangle r, int faceH, bool disabled)
         {
-            if (r.Width <= 2 || r.Height <= 2) return;
+            if (r.Width <= 6 || r.Height <= 6) return;
+            Rectangle ri = new Rectangle(1, r.Y + 1, r.Width - 2, r.Height - 2);
+
             if (disabled)
             {
-                using (GraphicsPath dp = RoundRect(r, 4))
+                using (GraphicsPath outer = RoundRect(r, 4))
+                using (GraphicsPath inner = RoundRect(ri, 3))
                 {
-                    using (SolidBrush b = new SolidBrush(AccentDisabledFill)) g.FillPath(b, dp);
-                    using (Pen p = new Pen(AccentDisabledBorder, 1f)) g.DrawPath(p, dp);
+                    using (SolidBrush bo = new SolidBrush(AccentDisabledBorder)) g.FillPath(bo, outer);
+                    using (SolidBrush bi = new SolidBrush(AccentDisabledFill)) g.FillPath(bi, inner);
                 }
                 return;
             }
@@ -978,34 +985,36 @@ namespace GitHubAccel
             if (pressed)
             {
                 // 按下：上深下浅、无高光、无投影 = 凹下去
-                aTop = 62; aBottom = 46; sheen = 0; borderA = 60;
+                aTop = 62; aBottom = 46; sheen = 0; borderA = 82;
             }
             else if (hover)
             {
-                aTop = 22; aBottom = 44; sheen = 72; borderA = 54;
+                aTop = 22; aBottom = 44; sheen = 72; borderA = 72;
             }
             else
             {
-                aTop = 14; aBottom = 36; sheen = 56; borderA = 44;
+                aTop = 14; aBottom = 36; sheen = 56; borderA = 62;
             }
 
-            using (GraphicsPath path = RoundRect(r, 4))
+            using (GraphicsPath outer = RoundRect(r, 4))
+            using (GraphicsPath inner = RoundRect(ri, 3))
             {
-                Rectangle br = new Rectangle(r.X, r.Y, r.Width + 1, r.Height + 1);
+                using (SolidBrush bo = new SolidBrush(Color.FromArgb(borderA, 0, 0, 0))) g.FillPath(bo, outer);
+
+                Rectangle br = new Rectangle(ri.X, ri.Y, ri.Width + 1, ri.Height + 1);
                 using (LinearGradientBrush lg = new LinearGradientBrush(br,
                     Color.FromArgb(aTop, 0, 0, 0), Color.FromArgb(aBottom, 0, 0, 0), LinearGradientMode.Vertical))
-                    g.FillPath(lg, path);
+                    g.FillPath(lg, inner);
                 if (sheen > 0)
                 {
                     using (LinearGradientBrush sg = new LinearGradientBrush(br,
                         Color.FromArgb(sheen, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
-                        g.FillPath(sg, path);
+                        g.FillPath(sg, inner);
                 }
-                using (Pen p = new Pen(Color.FromArgb(borderA, 0, 0, 0), 1f)) g.DrawPath(p, path);
 
                 // 顶边 1px 高光线（两端避开圆角），是"凸起"最直接的一笔
-                using (Pen hl = new Pen(Color.FromArgb(pressed ? 100 : 210, 255, 255, 255), 1f))
-                    g.DrawLine(hl, r.X + 5, r.Y + 1.5f, r.Right - 5, r.Y + 1.5f);
+                using (Pen hl = new Pen(Color.FromArgb(pressed ? 90 : 205, 255, 255, 255), 1f))
+                    g.DrawLine(hl, r.X + 6, r.Y + 1.5f, r.Right - 6, r.Y + 1.5f);
             }
         }
 
