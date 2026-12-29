@@ -115,6 +115,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path -LiteralPath $out)) { throw 'GitHubAccel.exe not produced' }
           Copy-Item -LiteralPath (Join-Path $root 'README.txt') -Destination (Join-Path $outDir 'README.txt') -Force
+          Copy-Item -LiteralPath (Join-Path $root '卸载根证书.bat') -Destination (Join-Path $outDir '卸载根证书.bat') -Force
           [System.IO.File]::WriteAllText((Join-Path $outDir 'VERSION'), $ver, (New-Object System.Text.UTF8Encoding($false)))
           "ver=$ver" >> $env:GITHUB_OUTPUT
           Get-ChildItem -LiteralPath $outDir | Select-Object Name, Length | Format-Table -AutoSize
