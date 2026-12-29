@@ -439,12 +439,20 @@ namespace GitHubAccel
             miToggle = new ToolStripMenuItem("启动加速");
             miToggle.Click += delegate { ToggleAccel(); };
 
+            ToolStripMenuItem miRemoveCert = new ToolStripMenuItem("卸载根证书");
+            miRemoveCert.Click += delegate
+            {
+                bool ok = CertManager.UninstallCa(Log);
+                try { tray.ShowBalloonTip(2000, "GitHub 加速", ok ? "已卸载本地根证书" : "根证书未卸载，详见日志", ToolTipIcon.Info); } catch { }
+            };
+
             ToolStripMenuItem miExit = new ToolStripMenuItem("退出");
             miExit.Click += delegate { exiting = true; Close(); };
 
             menu.Items.Add(miShow);
             menu.Items.Add(miToggle);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miRemoveCert);
             menu.Items.Add(miExit);
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += delegate { ShowWindow(); };
@@ -519,7 +527,7 @@ namespace GitHubAccel
             bool hasBlock = false;
             try { hasBlock = HostsManager.HasBlock(); } catch { }
             lblAccelSummary.Text = "加速域名 " + Program.Domains.Length + " 个 · hosts：" + (hasBlock ? "已写入" : "未写入")
-                + " · 本地反代：" + (running ? "443/80 监听中" : "未启动") + " · 不安装证书、不解密流量";
+                + " · 本地反代：" + (running ? "443/80 监听中" : "未启动") + " · 图片域名走本地证书，其余透传";
         }
 
         void ToggleAccel()
@@ -575,10 +583,34 @@ namespace GitHubAccel
             try
             {
                 Log("正在启动本地反代...");
+                // 图片/资源域名（*.githubusercontent.com）的本地 TLS 终结：
+                // 需要 .NET 4.5+ 与受信任的本地根证书；条件不满足时自动退回透传，不影响其它域名。
+                try
+                {
+                    proxy.SetMitmCertificate(null);
+                    if (!CertManager.Net45OrLater)
+                    {
+                        Log("提示：当前 .NET Framework 为 " + CertManager.NetVersionText + "（低于 4.5），图片域名继续透传，raw 等图片可能无法加载；安装 .NET 4.5+ 后自动启用。");
+                    }
+                    else if (CertManager.EnsureCaInstalled(Log))
+                    {
+                        proxy.SetMitmCertificate(CertManager.GetServerCert());
+                        Log("图片域名通道已启用：*.githubusercontent.com 在本地解密后经 Fastly 入口转发（其余域名仍透传、不解密）。");
+                    }
+                    else
+                    {
+                        Log("提示：本地根证书未受信任，图片域名暂时沿用透传模式（raw 等图片可能无法加载）。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    proxy.SetMitmCertificate(null);
+                    Log("初始化图片通道失败（继续透传）：" + ex.Message);
+                }
                 List<IPAddress> bindIps = new List<IPAddress>();
                 for (int i = 0; i < Program.Domains.Length; i++)
                     bindIps.Add(IPAddress.Parse(HostsManager.LoopbackIp(i)));
-                proxy.Start(bindIps);
+                proxy.Start(bindIps, Program.Domains);
                 HostsManager.Apply(Program.Domains, Log);
                 // 后台预热解析全部加速域名，第一次打开页面不再现场等 DoH/探测
                 try { DohResolver.Prewarm(Program.Domains); } catch { }

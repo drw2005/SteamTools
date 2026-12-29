@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -11,8 +13,9 @@ namespace GitHubAccel
 {
     /// <summary>
     /// 本地反向代理：在本机多个回环地址（127.0.0.1、127.0.0.2 …）的 443/80 端口监听。
-    /// TLS 不终止，仅读取 ClientHello 里的 SNI，再解析 GitHub 的真实 IP 做 TCP 直通转发，
-    /// 因此不需要安装任何根证书，也不会出现证书告警。
+    /// 大部分域名 TLS 不终止：只读取 ClientHello 里的 SNI，再解析 GitHub 的真实 IP 做 TCP 直通转发。
+    /// 仅图片/资源一族（*.githubusercontent.com）走本地 TLS 终结（MitmTunnel）：用内嵌证书解密后，
+    /// 以不带域名 SNI 的 TLS 连 Fastly 入口 IP 并带 Host 头转发（绕开 SNI 阻断与 185.199.108-111.133 的 TCP 阻断）。
     /// 每个域名使用独立的回环 IP：浏览器只在「证书覆盖 + 解析到相同 IP」时才把不同域名的
     /// 请求合并（HTTP/2 connection coalescing）到同一条连接；独立 IP 可避免 github.com 的请求
     /// 被合并到 raw.githubusercontent.com 等 Fastly 连接上（Fastly 会返回 500 Domain Not Found）。
@@ -22,18 +25,34 @@ namespace GitHubAccel
         readonly Action<string> log;
         readonly List<TcpListener> listeners = new List<TcpListener>();
         readonly object listenersLock = new object();
+        readonly List<TcpClient> active = new List<TcpClient>();
+        readonly object activeLock = new object();
+        X509Certificate2 mitmCert;
         volatile bool running;
 
         sealed class AcceptState
         {
             public TcpListener Listener;
             public bool Tls;
+            public string Domain;
         }
 
         static readonly Regex HostHeader = new Regex(
             @"^Host\s*:\s*([^\r\n]+)", RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase);
 
         public bool IsRunning { get { return running; } }
+
+        /// <summary>设置 *.githubusercontent.com 本地 TLS 终结用的泛域名证书；未设置时这些域名仍走透传。</summary>
+        public void SetMitmCertificate(X509Certificate2 cert)
+        {
+            mitmCert = cert;
+        }
+
+        bool IsMitmDomain(string domain)
+        {
+            return mitmCert != null && !string.IsNullOrEmpty(domain)
+                && domain.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+        }
 
         public GitHubProxy(Action<string> log)
         {
@@ -50,6 +69,12 @@ namespace GitHubAccel
         /// <summary>在每个给定回环 IP 的 443（TLS 直通）与 80（HTTP）端口监听。</summary>
         public void Start(IList<IPAddress> bindIps)
         {
+            Start(bindIps, null);
+        }
+
+        /// <summary>在每个给定回环 IP 监听，并按序号把回环 IP 与域名对应（第 i 个回环 IP 对应 domains[i]）。</summary>
+        public void Start(IList<IPAddress> bindIps, string[] domains)
+        {
             if (running) return;
             if (bindIps == null || bindIps.Count == 0) bindIps = new IPAddress[] { IPAddress.Loopback };
             running = true;
@@ -57,8 +82,9 @@ namespace GitHubAccel
             int ok80 = 0;
             for (int i = 0; i < bindIps.Count; i++)
             {
-                if (StartOne(bindIps[i], 443, true)) ok443++;
-                if (StartOne(bindIps[i], 80, false)) ok80++;
+                string dom = (domains != null && i < domains.Length) ? domains[i] : null;
+                if (StartOne(bindIps[i], 443, true, dom)) ok443++;
+                if (StartOne(bindIps[i], 80, false, dom)) ok80++;
             }
             if (ok443 == 0)
             {
@@ -79,14 +105,14 @@ namespace GitHubAccel
                 + (ok80 > 0 ? " 和 " + ok80 + " 个回环地址的 80 端口" : "（80 端口不可用，仅影响 http 跳转）"));
         }
 
-        bool StartOne(IPAddress ip, int port, bool tls)
+        bool StartOne(IPAddress ip, int port, bool tls, string domain)
         {
             try
             {
                 TcpListener l = new TcpListener(ip, port);
                 l.Start(256);
                 lock (listenersLock) { listeners.Add(l); }
-                BeginAccept(l, tls);
+                BeginAccept(l, tls, domain);
                 return true;
             }
             catch (Exception ex)
@@ -97,13 +123,14 @@ namespace GitHubAccel
             }
         }
 
-        void BeginAccept(TcpListener listener, bool tls)
+        void BeginAccept(TcpListener listener, bool tls, string domain)
         {
             try
             {
                 AcceptState st = new AcceptState();
                 st.Listener = listener;
                 st.Tls = tls;
+                st.Domain = domain;
                 listener.BeginAcceptTcpClient(OnAccepted, st);
             }
             catch { }
@@ -122,9 +149,15 @@ namespace GitHubAccel
                     // 每条连接用独立线程处理，不能交给线程池：Relay 会阻塞到连接关闭，
                     // 而浏览器的 HTTP/2 长连接会一直保持，线程池线程会被逐个占满，
                     // 后加载的图片等请求只能排队，表现为页面能开但图片打叉。
+                    lock (activeLock) { active.Add(client); }
                     ThreadStart work;
-                    if (st.Tls) work = delegate { HandleTls(client); };
-                    else work = delegate { HandleHttp(client); };
+                    if (st.Tls && IsMitmDomain(st.Domain))
+                    {
+                        string dom = st.Domain;
+                        work = delegate { try { HandleMitm(client, dom); } finally { Untrack(client); } };
+                    }
+                    else if (st.Tls) work = delegate { try { HandleTls(client); } finally { Untrack(client); } };
+                    else work = delegate { try { HandleHttp(client); } finally { Untrack(client); } };
                     Thread t = new Thread(work, 256 * 1024);
                     t.IsBackground = true;
                     t.Start();
@@ -134,7 +167,17 @@ namespace GitHubAccel
                     CloseQuietly(client);
                 }
             }
-            if (running) BeginAccept(st.Listener, st.Tls);
+            if (running) BeginAccept(st.Listener, st.Tls, st.Domain);
+        }
+
+        void Untrack(TcpClient client)
+        {
+            lock (activeLock) { active.Remove(client); }
+        }
+
+        void HandleMitm(TcpClient client, string host)
+        {
+            MitmTunnel.Run(client, host, mitmCert, log);
         }
 
         public void Stop()
@@ -148,6 +191,17 @@ namespace GitHubAccel
                     try { listeners[i].Stop(); } catch { }
                 }
                 listeners.Clear();
+            }
+            // 主动关闭已建立的浏览器连接，停止后不会有残留长连接继续占用上游连接
+            List<TcpClient> snapshot;
+            lock (activeLock)
+            {
+                snapshot = new List<TcpClient>(active);
+                active.Clear();
+            }
+            for (int i = 0; i < snapshot.Count; i++)
+            {
+                try { snapshot[i].Close(); } catch { }
             }
             Log("本地反代已停止");
         }
