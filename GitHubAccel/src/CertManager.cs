@@ -15,7 +15,10 @@ namespace GitHubAccel
     {
         public static string CaThumbprint
         {
-            get { return GetCaCert().Thumbprint; }
+            get
+            {
+                using (X509Certificate2 ca = GetCaCert()) return ca.Thumbprint;
+            }
         }
 
         /// <summary>本机 .NET Framework 是否 >= 4.5（SslStream 服务端 TLS 1.2 需要 4.5+）。</summary>
@@ -80,52 +83,89 @@ namespace GitHubAccel
             return false;
         }
 
-        public static bool IsCaInstalled()
+        static bool StoreHasThumbprint(StoreLocation location, string thumbprint)
         {
             try
             {
-                string tp = CaThumbprint;
-                using (X509Store s1 = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
-                using (X509Store s2 = new X509Store(StoreName.Root, StoreLocation.LocalMachine))
+                using (X509Store store = new X509Store(StoreName.Root, location))
                 {
-                    s1.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-                    s2.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
-                    return HasThumbprint(s1, tp) || HasThumbprint(s2, tp);
+                    store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+                    return HasThumbprint(store, thumbprint);
                 }
             }
             catch { return false; }
         }
 
+        public static bool IsCaInstalled()
+        {
+            string tp;
+            try { tp = CaThumbprint; } catch { return false; }
+            return StoreHasThumbprint(StoreLocation.LocalMachine, tp)
+                || StoreHasThumbprint(StoreLocation.CurrentUser, tp);
+        }
+
+        static bool TryInstallTo(StoreLocation location, X509Certificate2 ca, out string error)
+        {
+            error = null;
+            try
+            {
+                using (X509Store store = new X509Store(StoreName.Root, location))
+                {
+                    store.Open(OpenFlags.ReadWrite);
+                    store.Add(ca);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = (ex.Message ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                return false;
+            }
+        }
+
         /// <summary>
-        /// 确认 CA 已受信任；没有就装到当前用户的根证书存储（会弹出 Windows 安全确认框）。
+        /// 确认 CA 已受信任；没有就安装进受信任的根证书颁发机构。
+        /// 优先装到「本机」存储：程序以管理员身份运行，管理员写本机根存储是静默的，
+        /// 不经过「当前用户根存储」的安全确认框流程（Win7 上该流程依赖系统服务，
+        /// 服务被精简/禁用时会报「RPC 服务器不可用」）。本机装失败再退回当前用户存储。
         /// 返回是否安装成功。失败时也会把 CA 证书写到 exe 目录，方便手动双击导入。
         /// </summary>
         public static bool EnsureCaInstalled(Action<string> log)
         {
             if (IsCaInstalled()) return true;
-            try
+            string errLocalMachine = null;
+            string errCurrentUser = null;
+            using (X509Certificate2 ca = GetCaCert())
             {
-                X509Certificate2 ca = GetCaCert();
-                using (X509Store store = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
+                bool okLm = TryInstallTo(StoreLocation.LocalMachine, ca, out errLocalMachine);
+                if (okLm && IsCaInstalled())
                 {
-                    store.Open(OpenFlags.ReadWrite);
-                    store.Add(ca);
+                    if (log != null) log("已把本地根证书（GitHubAccel Local CA）加入「本机 → 受信任的根证书颁发机构」");
+                    return true;
+                }
+                bool okCu = TryInstallTo(StoreLocation.CurrentUser, ca, out errCurrentUser);
+                if (okCu && IsCaInstalled())
+                {
+                    if (log != null) log("已把本地根证书（GitHubAccel Local CA）加入「当前用户 → 受信任的根证书颁发机构」");
+                    return true;
                 }
             }
-            catch (Exception ex)
+            bool firstError = true;
+            if (!string.IsNullOrEmpty(errLocalMachine))
             {
-                if (log != null) log("安装根证书时出错：" + ex.Message);
+                if (log != null) log("安装根证书到本机存储时出错：" + errLocalMachine);
+                firstError = false;
             }
-            if (IsCaInstalled())
+            if (!string.IsNullOrEmpty(errCurrentUser))
             {
-                if (log != null) log("已把本地根证书（GitHubAccel Local CA）加入「当前用户 → 受信任的根证书颁发机构」");
-                return true;
+                if (log != null) log("安装根证书到当前用户存储时出错：" + errCurrentUser);
+                firstError = false;
             }
             try
             {
                 string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GitHubAccel-LocalCA.cer");
                 File.WriteAllBytes(path, Convert.FromBase64String(LocalCerts.CaCertDerBase64));
-                if (log != null) log("未能自动安装根证书（可能点了「否」或被策略拦截）。可双击 " + path + " 手动导入到「受信任的根证书颁发机构」，然后重新启动加速。");
+                if (log != null) log("未能自动安装根证书（" + (firstError ? "未知原因" : "可能点了「否」或被策略拦截") + "）。可双击 " + path + " 手动导入到「受信任的根证书颁发机构」（选「本机」或「当前用户」均可），然后重新启动加速。");
             }
             catch { }
             return false;

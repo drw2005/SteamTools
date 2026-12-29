@@ -1,4 +1,4 @@
-﻿GitHub 加速（便携版）v1.01 — 使用说明
+﻿GitHub 加速（便携版）v1.02 — 使用说明
 ==========================================
 
 【它是什么】
@@ -20,7 +20,7 @@
    - 「网络检测」：点「开始检测」逐项检查 hosts 是否写入、本机 443/80 端口、github.com 的 DNS 是否指向本机、以及 github.com / api.github.com / raw.githubusercontent.com / codeload.github.com / gist.github.com / ghcr.io / github.githubassets.com 的 HTTPS 是否可用（每项显示 ✔ 正常 / ✘ 失败 与耗时）。
 5. 点窗口最小化或关闭按钮(×)会缩到右下角系统托盘，加速继续运行；双击托盘图标（或右键选「显示窗口」）恢复窗口。
 6. 托盘图标右键菜单可直接「启动加速 / 停止加速」、「卸载根证书」或「退出」；退出时自动停止转发并恢复 hosts。
-7. 首次点「启动加速」时程序会自动把本地根证书「GitHubAccel Local CA」加入「当前用户 → 受信任的根证书颁发机构」（实测一般静默完成；若系统弹出安全确认框，点「是」即可），它只用于 *.githubusercontent.com 图片/资源域名的本地证书通道（见下文）。若安装失败或未被信任，本次图片域名会自动退回透传。停止加速和退出都不删除该根证书，想移除随时用托盘菜单的「卸载根证书」，或右键以管理员身份运行程序目录里的「卸载根证书.bat」。
+7. 首次点「启动加速」时程序会自动把本地根证书「GitHubAccel Local CA」加入「本机 → 受信任的根证书颁发机构」（程序以管理员身份运行，静默完成、不弹确认框）；若本机存储装不进去，会再尝试「当前用户 → 受信任的根证书颁发机构」（此时若系统弹出安全确认框，点「是」即可）。它只用于 *.githubusercontent.com 图片/资源域名的本地证书通道（见下文）。若安装失败或未被信任，本次图片域名会自动退回透传，同时程序目录会生成 GitHubAccel-LocalCA.cer 可手动导入。停止加速和退出都不删除该根证书，想移除随时用托盘菜单的「卸载根证书」，或右键以管理员身份运行程序目录里的「卸载根证书.bat」。
 
 【加速了哪些域名】
 github.com、www.github.com、api.github.com、gist.github.com、codeload.github.com、uploads.github.com、
@@ -34,7 +34,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 【工作原理（简述）】
 1. 程序把上面这些域名在 hosts 里分别指向不同的回环 IP（github.com -> 127.0.0.1、www.github.com -> 127.0.0.2 …… 依此类推，改动前会备份原 hosts 到程序目录 hosts.backup）。每个域名用独立回环 IP，是为了防止浏览器把 github.com 的请求通过 HTTP/2「连接合并」复用到 raw.githubusercontent.com 等 Fastly 连接上（浏览器只在证书覆盖且解析到同一 IP 时才合并；Fastly 的证书 SAN 同时包含 *.github.com 和 github.com，若同用 127.0.0.1 就会被合并，github.com 落到 Fastly 后返回「未知域名」）。
 2. 程序在本机所有上述回环地址的 443/80 端口做 TCP 直通转发：读取 TLS 握手里的 SNI 域名，通过 4 个国内 DoH 节点（阿里 223.5.5.5 / 223.6.6.6、腾讯 DNSPod 1.12.12.12 / 120.53.53.53）并行解析，并追加按域名严格匹配的 GitHub 官方实测 IP（github.com、api.github.com、codeload.github.com、raw.githubusercontent.com 等各不相同）。解析出的候选 IP 会先做一次 HTTPS HEAD 探测：返回 Fastly「500 Domain Not Found」的节点、以及 api.github.com 上指向 Web 前端的节点一律剔除；有已验证可用的节点时只使用它们。另外 github.com / api / gist / codeload / uploads 这几个域名会硬性剔除 185.199.108.0/22 等 Fastly 网段。随后并发连接所有候选 IP，谁先连上就用谁，并记住这个可用 IP 优先使用；6 秒内全部连不上则只清除该域名的缓存重解析再试一轮（不会波及其他域名）。解析结果缓存 30 分钟，到期时先返回旧结果并在后台异步刷新，不会卡住请求；启动加速时还会后台预热全部 23 个域名，第一次点开页面无需现场等待 DoH 解析与探测。
-3. 图片/资源一族域名（*.githubusercontent.com：raw、camo、avatars、user-images、objects、gist、media、private-user-images、release-assets、pkg-containers）在这些网络里常被阻断——带域名 SNI 直连会被重置，185.199.108~111.133 这段 Fastly IP 也经常 TCP 都连不上。所以这一族域名单独走「本地证书通道」：程序用内嵌的本地 CA（GitHubAccel Local CA）为 *.githubusercontent.com 签发证书，在本地终结 TLS 拿到明文 HTTP 请求，再以「不带域名 SNI、忽略证书名校验」的 TLS 连 Fastly 入口 IP（23.235.37.133 为主，151.101.x / 199.232.x / 146.75.x 等备用）并按 Host 头转发，最后把响应原样回写浏览器（每个连接一个请求，Connection: close）。首次启动加速时会把 CA 装进「当前用户 → 受信任的根证书颁发机构」，所以浏览器不会报证书错误；如果 CA 安装失败或未受信任，这一族域名自动退回透传。除这一族域名外，其余域名（github.com、api、codeload、githubassets 等）仍是纯透传、不解密、不碰证书。监听只绑回环地址，局域网内其它机器访问不到。注意：CA 私钥内嵌在 exe 里（本地工具常见做法），请只在信任的机器上安装该根证书，不用时用托盘「卸载根证书」移除即可。
+3. 图片/资源一族域名（*.githubusercontent.com：raw、camo、avatars、user-images、objects、gist、media、private-user-images、release-assets、pkg-containers）在这些网络里常被阻断——带域名 SNI 直连会被重置，185.199.108~111.133 这段 Fastly IP 也经常 TCP 都连不上。所以这一族域名单独走「本地证书通道」：程序用内嵌的本地 CA（GitHubAccel Local CA）为 *.githubusercontent.com 签发证书，在本地终结 TLS 拿到明文 HTTP 请求，再以「不带域名 SNI、忽略证书名校验」的 TLS 连 Fastly 入口 IP（23.235.37.133 为主，151.101.x / 199.232.x / 146.75.x 等备用）并按 Host 头转发，最后把响应原样回写浏览器（每个连接一个请求，Connection: close）。首次启动加速时会把 CA 装进「本机 → 受信任的根证书颁发机构」（装不进则退回「当前用户 → 受信任的根证书颁发机构」），所以浏览器不会报证书错误；如果 CA 安装失败或未受信任，这一族域名自动退回透传。除这一族域名外，其余域名（github.com、api、codeload、githubassets 等）仍是纯透传、不解密、不碰证书。监听只绑回环地址，局域网内其它机器访问不到。注意：CA 私钥内嵌在 exe 里（本地工具常见做法），请只在信任的机器上安装该根证书，不用时用托盘「卸载根证书」移除即可。
 4. 写入/移除 hosts 后会自动刷新系统 DNS 解析缓存，一般不用手动 ipconfig /flushdns。
 5. 资源占用：整个程序只有一个进程，不启动任何子进程，不装服务或驱动；同一域名并发解析会自动合并为一次。空闲时内存约 30–45 MB、CPU 接近 0；连接接入用异步回调，启动时的后台预热最多临时开 4 个线程、解析完自动结束。转发每条连接使用独立线程（不占用线程池），传输结束即释放；浏览器的 HTTP/2 长连接再多也不会把线程池占满，后加载的图片等资源不会排队超时。点「停止加速」会主动关闭已建立的连接并释放 443/80 端口；退出后不残留进程。
 6. 日志会同时写入程序目录的 GitHubAccel.log（超过 512KB 自动滚动为 .old；统一用 UTF-8 带 BOM 写入，Win7 自带记事本和 Win10/11 新版记事本都能正确显示中文，不会乱码；旧版本遗留的无 BOM 日志（UTF-8 或 GBK）首次运行时会自动转换，转换不了就改名为 GitHubAccel.log.old 另起新文件）。窗口缩到托盘或打不开时可直接看日志排查，也可点主按钮右侧的「打开日志」。
@@ -49,7 +49,7 @@ support.github.com、githubstatus.com、ghcr.io、github.dev、alive.github.com
 6.1 点进某个 GitHub 项目时偶尔卡几秒、刷新后又正常：旧版在解析缓存（5 分钟）到期时会让请求同步等待 DoH 查询和 IP 探测（最多约 6 秒），且某个域名连接失败会清空所有域名的缓存。新版已改为：缓存 30 分钟、过期先返回旧结果并后台刷新、启动时预热全部域名、拿到第一个可用 IP 即返回、重试只清当前域名缓存、记住实际连通的 IP 优先使用、提高线程池最小线程数，已消除该卡顿来源。
 7. 启动加速后浏览器里仍出现 Fastly 错误页「未知域名：github.com」：根因是浏览器把 github.com 的请求通过 HTTP/2 连接合并复用到 raw.githubusercontent.com / githubassets 等 Fastly 连接上（Fastly 证书 SAN 也覆盖 github.com）。本版本已让每个域名使用独立回环 IP，从根上避免跨域名合并；如果刚启动加速时仍遇到，是浏览器在加速前就建立好的旧连接还在被复用，退出浏览器（任务管理器里结束所有浏览器进程）重开一次即可。之后可在程序目录 GitHubAccel.log 查看解析与连接记录（含被剔除的节点）。也可在 cmd 里执行 curl -I https://github.com 验证走加速是否正常。程序每次写入/移除 hosts 都会自动刷新系统 DNS 缓存，系统层面不需要手动 ipconfig /flushdns。
 8. 怎么确认加速是否生效：在程序「网络检测」标签页点「开始检测」，看 hosts、端口、DNS 和各 GitHub 域名 HTTPS 是否全部显示「✔ 正常」；也可以打开 cmd 执行 ping github.com（应显示 127.0.0.x）和 curl -I https://github.com（应返回 200/301）。
-9. 根证书会不会弹框：首次「启动加速」时程序会自动把内嵌的本地根证书（GitHubAccel Local CA，只用于 *.githubusercontent.com 图片域名的本地证书转发）加入「当前用户 → 受信任的根证书颁发机构」，通常静默完成；如果 Windows 弹出安全确认框，点「是」继续，点「否」则图片域名退回透传。之后可在托盘右键「卸载根证书」，或右键以管理员身份运行程序目录里的「卸载根证书.bat」彻底移除（建议先退出 GitHubAccel 并关闭浏览器）。
+9. 根证书会不会弹框：首次「启动加速」时程序会自动把内嵌的本地根证书（GitHubAccel Local CA，只用于 *.githubusercontent.com 图片域名的本地证书转发）加入「本机 → 受信任的根证书颁发机构」，程序以管理员身份运行，静默完成不弹框；如果本机存储装不进去，会再尝试「当前用户 → 受信任的根证书颁发机构」，这时若 Windows 弹出安全确认框，点「是」继续，点「否」则图片域名退回透传。之后可在托盘右键「卸载根证书」，或右键以管理员身份运行程序目录里的「卸载根证书.bat」彻底移除（建议先退出 GitHubAccel 并关闭浏览器）。
 10. 项目页里图片仍打叉：先重启一次浏览器（让它丢掉加速前的旧连接/旧证书校验缓存）再开项目页；仍不行就看程序目录 GitHubAccel.log，应有「图片域名通道已启用」以及「图片通道异常/中断」等记录。
 
 【源码】
