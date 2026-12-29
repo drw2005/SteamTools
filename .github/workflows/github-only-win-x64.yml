@@ -83,7 +83,7 @@ jobs:
           if-no-files-found: error
 
   build-win7:
-    name: Build Win7+ portable package (GitHubAccel)
+    name: Build Win7 portable package (GitHubAccel)
     runs-on: windows-2025
     defaults:
       run:
@@ -124,7 +124,7 @@ jobs:
         run: |
           $outDir = Join-Path $env:GITHUB_WORKSPACE 'GitHubAccel\dist'
           $ver = "${{ steps.build7.outputs.ver }}"
-          $zip = Join-Path $env:GITHUB_WORKSPACE "GitHubAccel-v$ver-Win7+-x64-portable.zip"
+          $zip = Join-Path $env:GITHUB_WORKSPACE "GitHubAccel-v$ver-Win7-x64-portable.zip"
           if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [System.IO.Compression.ZipFile]::CreateFromDirectory($outDir, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
@@ -134,5 +134,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: GitHubAccel-v${{ steps.build7.outputs.ver }}-Win7-x64-portable
-          path: GitHubAccel-v${{ steps.build7.outputs.ver }}-Win7+-x64-portable.zip
+          path: GitHubAccel-v${{ steps.build7.outputs.ver }}-Win7-x64-portable.zip
           if-no-files-found: error
