@@ -686,8 +686,13 @@ namespace GitHubAccel
         }
 
         static bool logEncodingChecked;
+        static readonly byte[] LogBom = new byte[] { 0xEF, 0xBB, 0xBF };
+        static readonly Encoding LogUtf8NoBom = new UTF8Encoding(false, false);
+        static readonly Encoding LogUtf8Strict = new UTF8Encoding(false, true);
+        static readonly Encoding LogGbk = Encoding.GetEncoding(936);
 
-        /// <summary>旧版日志是 UTF-8 无 BOM，Win7 记事本打开会乱码；发现后改名保存，新日志统一用系统默认编码（GBK）。</summary>
+        /// <summary>日志统一为 UTF-8 带 BOM：Win7 自带记事本和 Win10/11 的新版记事本都能正确识别中文，不会乱码。
+        /// 旧版本留下的无 BOM 日志（之前是 UTF-8 或 GBK）首次运行时自动转换；实在识别不了就改名另起新文件。</summary>
         static void EnsureLogEncoding()
         {
             if (logEncodingChecked) return;
@@ -696,17 +701,56 @@ namespace GitHubAccel
             {
                 string p = LogFilePath();
                 if (string.IsNullOrEmpty(p) || !File.Exists(p)) return;
-                FileInfo fi = new FileInfo(p);
-                if (fi.Length <= 0) return;
-                byte[] head = new byte[3];
-                using (FileStream fs = File.OpenRead(p))
+                byte[] bytes;
+                using (FileStream fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    fs.Read(head, 0, 3);
+                    int len = (int)Math.Min(fs.Length, 4 * 1024 * 1024);
+                    if (len <= 0) return;
+                    bytes = new byte[len];
+                    int n = 0;
+                    while (n < len)
+                    {
+                        int r = fs.Read(bytes, n, len - n);
+                        if (r <= 0) break;
+                        n += r;
+                    }
+                    if (n <= 0) return;
+                    if (n != len) { byte[] tmp = new byte[n]; Buffer.BlockCopy(bytes, 0, tmp, 0, n); bytes = tmp; }
                 }
-                bool hasBom = head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF;
-                if (!hasBom)
+                if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) return; // 已是 UTF-8 BOM
+
+                string text = null;
+                try { text = LogUtf8Strict.GetString(bytes); }
+                catch { }
+                if (text == null)
                 {
-                    string old = p + ".utf8old";
+                    try { text = LogGbk.GetString(bytes); }
+                    catch { }
+                }
+                if (text == null)
+                {
+                    string bad = p + ".old";
+                    try { if (File.Exists(bad)) File.Delete(bad); } catch { }
+                    try { File.Move(p, bad); } catch { }
+                    return;
+                }
+                text = text.TrimStart('\uFEFF');
+                byte[] body = LogUtf8NoBom.GetBytes(text);
+                bool ok = false;
+                try
+                {
+                    using (FileStream fs = new FileStream(p, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+                    {
+                        fs.Write(LogBom, 0, LogBom.Length);
+                        fs.Write(body, 0, body.Length);
+                    }
+                    ok = true;
+                }
+                catch { }
+                if (!ok)
+                {
+                    // 文件被别的程序占着改不了：改名另起，避免新旧编码混在一个文件里
+                    string old = p + ".old";
                     try { if (File.Exists(old)) File.Delete(old); } catch { }
                     try { File.Move(p, old); } catch { }
                 }
@@ -733,7 +777,12 @@ namespace GitHubAccel
                             try { if (File.Exists(old)) File.Delete(old); } catch { }
                             try { File.Move(p, old); } catch { }
                         }
-                        File.AppendAllText(p, line, Encoding.Default);
+                        byte[] body = LogUtf8NoBom.GetBytes(line);
+                        using (FileStream fs = new FileStream(p, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                        {
+                            if (fs.Length == 0) fs.Write(LogBom, 0, LogBom.Length);
+                            fs.Write(body, 0, body.Length);
+                        }
                     }
                     catch { }
                 }
