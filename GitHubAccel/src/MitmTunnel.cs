@@ -28,6 +28,24 @@ namespace GitHubAccel
             "185.199.108.133", "185.199.109.133", "185.199.110.133", "185.199.111.133"
         };
 
+        // 上次握手成功的入口 IP，下次优先使用，避免空闲后第一个候选变慢/不通还要等超时
+        static volatile string lastGoodUpstream;
+
+        static string[] BuildUpstreamOrder()
+        {
+            string last = lastGoodUpstream;
+            if (string.IsNullOrEmpty(last)) return UpstreamIps;
+            string[] arr = new string[UpstreamIps.Length];
+            arr[0] = last;
+            int k = 1;
+            for (int i = 0; i < UpstreamIps.Length && k < arr.Length; i++)
+            {
+                if (string.Equals(UpstreamIps[i], last, StringComparison.Ordinal)) continue;
+                arr[k++] = UpstreamIps[i];
+            }
+            return arr;
+        }
+
         public static void Run(TcpClient client, string host, X509Certificate2 serverCert, Action<string> log)
         {
             bool loggedError = false;
@@ -91,13 +109,37 @@ namespace GitHubAccel
                     byte[] headBytes = Encoding.ASCII.GetBytes(fwd.ToString());
                     int bodyInBuf = hlen - (headerEnd + 4);
 
-                    // 3) 连接 Fastly 入口（首个 TCP 连通的候选）
+                    // 3) 连接 Fastly 入口：按候选顺序尝试，TCP 连通且 TLS 握手成功才算可用。
+                    //    TCP 通但握手失败/超时的节点直接换下一个，避免整个请求卡在一个坏节点上。
                     TcpClient up = null;
+                    SslStream upSsl = null;
                     string usedIp = null;
-                    for (int i = 0; i < UpstreamIps.Length; i++)
+                    string[] order = BuildUpstreamOrder();
+                    for (int i = 0; i < order.Length; i++)
                     {
-                        TcpClient t = TryConnect(UpstreamIps[i], 443, 2500);
-                        if (t != null) { up = t; usedIp = UpstreamIps[i]; break; }
+                        string cand = order[i];
+                        TcpClient t = TryConnect(cand, 443, 2500);
+                        if (t == null) continue;
+                        SslStream ss = null;
+                        try
+                        {
+                            t.NoDelay = true;
+                            NetworkStream tr = t.GetStream();
+                            tr.ReadTimeout = 4000;
+                            tr.WriteTimeout = 4000;
+                            ss = new SslStream(tr, false, delegate { return true; });
+                            // 关键：TargetHost 传 IP 字面量（不发域名 SNI），并忽略证书名不匹配
+                            ss.AuthenticateAsClient(cand, null, SslProtocols.Tls12, false);
+                            up = t;
+                            upSsl = ss;
+                            usedIp = cand;
+                            break;
+                        }
+                        catch
+                        {
+                            try { if (ss != null) ss.Dispose(); } catch { }
+                            try { t.Close(); } catch { }
+                        }
                     }
                     if (up == null)
                     {
@@ -105,19 +147,16 @@ namespace GitHubAccel
                         if (log != null) log("图片通道：Fastly 入口全部连不上（" + host + "）");
                         return;
                     }
+                    lastGoodUpstream = usedIp;
 
                     using (up)
+                    using (upSsl)
                     {
-                        up.NoDelay = true;
                         NetworkStream upRaw = up.GetStream();
                         upRaw.ReadTimeout = 15000;
                         upRaw.WriteTimeout = 15000;
-                        using (SslStream upSsl = new SslStream(upRaw, false, delegate { return true; }))
-                        {
-                            // 关键：TargetHost 传 IP 字面量（不发域名 SNI），并忽略证书名不匹配
-                            upSsl.AuthenticateAsClient(usedIp, null, SslProtocols.Tls12, false);
-                            upSsl.ReadTimeout = 30000;
-                            upSsl.WriteTimeout = 20000;
+                        upSsl.ReadTimeout = 30000;
+                        upSsl.WriteTimeout = 20000;
 
                             upSsl.Write(headBytes, 0, headBytes.Length);
                             if (bodyInBuf > 0) upSsl.Write(hbuf, headerEnd + 4, bodyInBuf);
@@ -148,7 +187,6 @@ namespace GitHubAccel
                                 if (log != null) log("图片通道中断（" + host + " -> " + usedIp + "）：" + ex.Message);
                             }
                             catch (ObjectDisposedException) { }
-                        }
                     }
                 }
             }

@@ -614,6 +614,9 @@ namespace GitHubAccel
                 HostsManager.Apply(Program.Domains, Log);
                 // 后台预热解析全部加速域名，第一次打开页面不再现场等 DoH/探测
                 try { DohResolver.Prewarm(Program.Domains); } catch { }
+                // 定时让解析缓存保持新鲜：空闲一段时间后再访问也是直接命中新鲜 IP，
+                // 不会撞上缓存刚过期、旧 IP 已失效导致首访卡几秒
+                try { DohResolver.StartKeepFresh(Program.Domains, 120000); } catch { }
                 running = true;
                 busy = false;
                 startTime = DateTime.Now;
@@ -636,6 +639,7 @@ namespace GitHubAccel
 
         void StopAccel(bool updateUi)
         {
+            try { DohResolver.StopKeepFresh(); } catch { }
             try { HostsManager.RemoveBlock(Log); } catch (Exception ex) { Log("恢复 hosts 失败：" + ex.Message); }
             try { proxy.Stop(); } catch { }
             running = false;

@@ -163,6 +163,102 @@ namespace GitHubAccel
             }
         }
 
+        // 定时保鲜：加速期间每隔一段时间检查所有域名的解析缓存，快到期就在后台提前刷新，
+        // 这样空闲一段时间后再访问，用的也是新鲜 IP，不会撞上「缓存刚过期 + 旧 IP 已失效」而卡几秒。
+        static Timer keepFreshTimer;
+        static string[] keepFreshHosts;
+        static readonly object keepFreshLock = new object();
+
+        public static void StartKeepFresh(string[] hosts, int intervalMs)
+        {
+            lock (keepFreshLock)
+            {
+                if (keepFreshTimer != null)
+                {
+                    try { keepFreshTimer.Dispose(); } catch { }
+                    keepFreshTimer = null;
+                }
+                if (hosts == null || hosts.Length == 0) return;
+                List<string> hs = new List<string>();
+                for (int i = 0; i < hosts.Length; i++)
+                {
+                    if (!string.IsNullOrEmpty(hosts[i]) && !ContainsHost(hs, hosts[i])) hs.Add(hosts[i]);
+                }
+                if (hs.Count == 0) return;
+                keepFreshHosts = hs.ToArray();
+                keepFreshTimer = new Timer(delegate { KeepFreshTick(); }, null, intervalMs, intervalMs);
+            }
+        }
+
+        public static void StopKeepFresh()
+        {
+            lock (keepFreshLock)
+            {
+                if (keepFreshTimer != null)
+                {
+                    try { keepFreshTimer.Dispose(); } catch { }
+                    keepFreshTimer = null;
+                }
+                keepFreshHosts = null;
+            }
+        }
+
+        static void KeepFreshTick()
+        {
+            string[] hosts;
+            lock (keepFreshLock) { hosts = keepFreshHosts; }
+            if (hosts == null || hosts.Length == 0) return;
+
+            // 只刷新「剩余有效期不足 10 分钟」或还没有结果的域名；纯内存检查，开销很小
+            List<string> todo = new List<string>();
+            DateTime now = DateTime.UtcNow;
+            lock (cacheLock)
+            {
+                for (int i = 0; i < hosts.Length; i++)
+                {
+                    Entry e;
+                    if (!cache.TryGetValue(hosts[i], out e) || e.Ips.Count == 0
+                        || e.ExpireUtc - now < TimeSpan.FromMinutes(10))
+                        todo.Add(hosts[i]);
+                }
+            }
+            if (todo.Count == 0) return;
+
+            int next = -1;
+            int workers = Math.Min(2, todo.Count);
+            for (int w = 0; w < workers; w++)
+            {
+                Thread t = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        int idx = Interlocked.Increment(ref next);
+                        if (idx >= todo.Count) break;
+                        string h = todo[idx];
+                        try
+                        {
+                            lock (GateFor(h))
+                            {
+                                Entry old;
+                                bool fresh;
+                                lock (cacheLock)
+                                {
+                                    Entry e;
+                                    fresh = cache.TryGetValue(h, out e) && e.Ips.Count > 0
+                                        && e.ExpireUtc - DateTime.UtcNow >= TimeSpan.FromMinutes(10);
+                                    cache.TryGetValue(h, out old);
+                                }
+                                if (!fresh) ResolveCore(h, old);
+                            }
+                        }
+                        catch { }
+                    }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+        }
+
         /// <summary>
         /// 后台预热：启动加速后提前解析所有加速域名，第一次点开页面时直接命中缓存，不再现场等 DoH/探测。
         /// </summary>

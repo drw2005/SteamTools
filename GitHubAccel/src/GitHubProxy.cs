@@ -335,9 +335,14 @@ namespace GitHubAccel
             }
         }
 
-        /// <summary>双向转发；不做 TLS 解密，原样透传字节。</summary>
+        /// <summary>浏览器连接空闲超过该时间就主动断开，避免复用到已被中间设备静默回收的半开连接。</summary>
+        const int IdleTimeoutMs = 65000;
+
+        /// <summary>双向转发；不做 TLS 解密，原样透传字节。空闲超时后结束转发，浏览器下次请求会自动建新连接。</summary>
         static void Relay(TcpClient a, NetworkStream sa, TcpClient b, NetworkStream sb)
         {
+            try { sa.ReadTimeout = IdleTimeoutMs; } catch { }
+            try { sb.ReadTimeout = IdleTimeoutMs; } catch { }
             Thread up = new Thread(delegate()
             {
                 Copy(sa, sb);
@@ -391,7 +396,9 @@ namespace GitHubAccel
                 }
                 int limit = Math.Min(ips.Count, 12);
                 List<IPAddress> candidates = ips.GetRange(0, limit);
-                TcpClient c = ConnectRace(candidates, port, 6000);
+                // 第一轮 4 秒、重试轮 5 秒：候选 IP 并行竞速，连得上的通常 1 秒内就胜出；
+                // 等满更久只会让页面白等，尽早失败才能尽快换一轮新解析结果。
+                TcpClient c = ConnectRace(candidates, port, attempt == 0 ? 4000 : 5000);
                 if (c != null)
                 {
                     try
