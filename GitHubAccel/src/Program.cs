@@ -729,17 +729,13 @@ namespace GitHubAccel
 
     /// <summary>
     /// 主操作按钮：对齐 Win10 裁剪版的 Fluent 按钮样式。
-    /// 启动加速时为灰色半透明主按钮（深色字与闪电图标，方案 A）；加速中为浅色中性按钮（深色字、停止方块图标），
-    /// 文字右侧内嵌运行计时徽章。圆角 4px，带悬停/按下/禁用状态反馈。
+    /// 启动加速时为灰色半透明主按钮（深色字与闪电图标，方案 A），并带轻微立体感（上浅下深渐变、顶部高光、底部柔和投影）；
+    /// 加速中为浅色中性按钮（深色字、停止方块图标），文字右侧内嵌运行计时徽章。圆角 4px，带悬停/按下/禁用状态反馈。
     /// </summary>
     sealed class SoftButton : Button
     {
-        // 启动按钮采用方案 A「轻灰半透明」：用带 alpha 的黑色叠在面板底色 #F6F8FA 上，
-        // 合成色约 #DDDFE1（默认）/ 悬停加深 / 按下再深；图标与文字为深色 #1A1A1A。
-        static readonly Color AccentFill = Color.FromArgb(26, 0, 0, 0);
-        static readonly Color AccentHover = Color.FromArgb(41, 0, 0, 0);
-        static readonly Color AccentPressed = Color.FromArgb(56, 0, 0, 0);
-        static readonly Color AccentBorder = Color.FromArgb(36, 0, 0, 0);
+        // 启动按钮采用方案 A「轻灰半透明」：用带 alpha 的黑色叠在面板底色 #F6F8FA 上（渐变/高光/投影参数见 PaintRaisedFace），
+        // 默认整体约合成 #DDDFE1，悬停加深，按下改为上深下浅；图标与文字为深色 #1A1A1A。
         static readonly Color AccentFore = Color.FromArgb(26, 26, 26);
         static readonly Color AccentDisabledFill = Color.FromArgb(16, 0, 0, 0);
         static readonly Color AccentDisabledBorder = Color.FromArgb(26, 0, 0, 0);
@@ -862,27 +858,31 @@ namespace GitHubAccel
             using (SolidBrush bg = new SolidBrush(panelBack))
                 g.FillRectangle(bg, ClientRectangle);
 
-            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
-            if (r.Width <= 2 || r.Height <= 2) return;
+            if (Width <= 4 || Height <= 6) return;
 
-            Color fill, border, fore;
+            bool disabled = !Enabled;
+            const int shadowH = 3;                      // 按钮面下方留给投影的高度
+            int faceH = Height - shadowH;               // 按钮面高度（控件整体高度不变）
+            int dy = pressed && !disabled ? 1 : 0;      // 按下时按钮面与图文整体下沉 1px
+            int cy = dy + faceH / 2;                    // 图标与文字在按钮面内垂直居中
+            Rectangle r = new Rectangle(0, dy, Width - 1, faceH - 1 - dy);
+
+            Color fore;
             if (accent)
             {
-                fill = !Enabled ? AccentDisabledFill : pressed ? AccentPressed : hover ? AccentHover : AccentFill;
-                border = !Enabled ? AccentDisabledBorder : AccentBorder;
-                fore = !Enabled ? AccentDisabledFore : AccentFore;
+                fore = disabled ? AccentDisabledFore : AccentFore;
+                PaintRaisedFace(g, r, faceH, disabled);
             }
             else
             {
-                fill = !Enabled ? Color.FromArgb(248, 248, 248) : pressed ? NeutralPressed : hover ? NeutralHover : NeutralFill;
-                border = NeutralBorder;
-                fore = !Enabled ? Color.FromArgb(150, 150, 150) : NeutralFore;
-            }
-
-            using (GraphicsPath path = RoundRect(r, 4))
-            {
-                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
-                using (Pen p = new Pen(border, 1f)) g.DrawPath(p, path);
+                fore = disabled ? Color.FromArgb(150, 150, 150) : NeutralFore;
+                Color fill = disabled ? Color.FromArgb(248, 248, 248) : pressed ? NeutralPressed : hover ? NeutralHover : NeutralFill;
+                PaintShadow(g, faceH);
+                using (GraphicsPath path = RoundRect(r, 4))
+                {
+                    using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+                    using (Pen p = new Pen(NeutralBorder, 1f)) g.DrawPath(p, path);
+                }
             }
 
             const int iconSize = 16;
@@ -901,7 +901,6 @@ namespace GitHubAccel
 
             int total = iconSize + gapIcon + ts.Width + (badgeW > 0 ? 8 + badgeW : 0);
             int x = (Width - total) / 2;
-            int cy = Height / 2;
 
             DrawIcon(g, new Rectangle(x, cy - iconSize / 2, iconSize, iconSize), fore);
             x += iconSize + gapIcon;
@@ -924,6 +923,89 @@ namespace GitHubAccel
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                         TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                 }
+            }
+        }
+
+        /// <summary>
+        /// 按钮面下方的柔和投影：紧贴下沿最深、往下变窄变淡，让按钮看起来浮在面板上。
+        /// 只在按钮下沿以下的区域绘制，避免与半透明按钮面叠出接缝；按下或禁用时不画。
+        /// </summary>
+        void PaintShadow(Graphics g, int faceH)
+        {
+            if (pressed || !Enabled || Width < 40) return;
+            Region old = g.Clip.Clone();
+            g.SetClip(new Rectangle(0, faceH, Width, Height - faceH), CombineMode.Intersect);
+            try
+            {
+                using (GraphicsPath p1 = RoundRect(new Rectangle(1, faceH - 2, Width - 3, 4), 3))
+                using (SolidBrush b1 = new SolidBrush(Color.FromArgb(11, 0, 0, 0)))
+                    g.FillPath(b1, p1);
+                using (GraphicsPath p2 = RoundRect(new Rectangle(4, faceH - 2, Width - 9, 5), 3))
+                using (SolidBrush b2 = new SolidBrush(Color.FromArgb(13, 0, 0, 0)))
+                    g.FillPath(b2, p2);
+                using (GraphicsPath p3 = RoundRect(new Rectangle(10, faceH - 2, Width - 21, 4), 2))
+                using (SolidBrush b3 = new SolidBrush(Color.FromArgb(11, 0, 0, 0)))
+                    g.FillPath(b3, p3);
+            }
+            finally
+            {
+                g.Clip = old;
+                old.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// 方案 A 灰色半透明按钮的"浮起"画法：在面板底色上叠带 alpha 的黑色，
+        /// 用上浅下深的垂直渐变 + 顶部柔和高光 + 底部外投影 + 1px 顶边高光线做出凸起感；
+        /// 按下时去掉投影与高光、改为上深下浅（配合下沉 1px），读出被压下去的感觉。
+        /// </summary>
+        void PaintRaisedFace(Graphics g, Rectangle r, int faceH, bool disabled)
+        {
+            if (r.Width <= 2 || r.Height <= 2) return;
+            if (disabled)
+            {
+                using (GraphicsPath dp = RoundRect(r, 4))
+                {
+                    using (SolidBrush b = new SolidBrush(AccentDisabledFill)) g.FillPath(b, dp);
+                    using (Pen p = new Pen(AccentDisabledBorder, 1f)) g.DrawPath(p, dp);
+                }
+                return;
+            }
+
+            PaintShadow(g, faceH);
+
+            int aTop, aBottom, sheen, borderA;
+            if (pressed)
+            {
+                // 按下：上深下浅、无高光、无投影 = 凹下去
+                aTop = 62; aBottom = 46; sheen = 0; borderA = 60;
+            }
+            else if (hover)
+            {
+                aTop = 22; aBottom = 44; sheen = 72; borderA = 54;
+            }
+            else
+            {
+                aTop = 14; aBottom = 36; sheen = 56; borderA = 44;
+            }
+
+            using (GraphicsPath path = RoundRect(r, 4))
+            {
+                Rectangle br = new Rectangle(r.X, r.Y, r.Width + 1, r.Height + 1);
+                using (LinearGradientBrush lg = new LinearGradientBrush(br,
+                    Color.FromArgb(aTop, 0, 0, 0), Color.FromArgb(aBottom, 0, 0, 0), LinearGradientMode.Vertical))
+                    g.FillPath(lg, path);
+                if (sheen > 0)
+                {
+                    using (LinearGradientBrush sg = new LinearGradientBrush(br,
+                        Color.FromArgb(sheen, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                        g.FillPath(sg, path);
+                }
+                using (Pen p = new Pen(Color.FromArgb(borderA, 0, 0, 0), 1f)) g.DrawPath(p, path);
+
+                // 顶边 1px 高光线（两端避开圆角），是"凸起"最直接的一笔
+                using (Pen hl = new Pen(Color.FromArgb(pressed ? 100 : 210, 255, 255, 255), 1f))
+                    g.DrawLine(hl, r.X + 5, r.Y + 1.5f, r.Right - 5, r.Y + 1.5f);
             }
         }
 
