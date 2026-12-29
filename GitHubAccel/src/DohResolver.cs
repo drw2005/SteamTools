@@ -168,6 +168,8 @@ namespace GitHubAccel
         static Timer keepFreshTimer;
         static string[] keepFreshHosts;
         static readonly object keepFreshLock = new object();
+        static int keepFreshBusy;
+        static int keepFreshAlive;
 
         public static void StartKeepFresh(string[] hosts, int intervalMs)
         {
@@ -224,34 +226,47 @@ namespace GitHubAccel
             }
             if (todo.Count == 0) return;
 
+            // 上一轮保鲜刷新还没结束就跳过本次，避免网络极慢时线程和探测任务堆积
+            if (Interlocked.CompareExchange(ref keepFreshBusy, 1, 0) != 0) return;
+
             int next = -1;
             int workers = Math.Min(2, todo.Count);
+            Interlocked.Exchange(ref keepFreshAlive, workers);
             for (int w = 0; w < workers; w++)
             {
                 Thread t = new Thread(delegate()
                 {
-                    while (true)
+                    try
                     {
-                        int idx = Interlocked.Increment(ref next);
-                        if (idx >= todo.Count) break;
-                        string h = todo[idx];
-                        try
+                        while (true)
                         {
-                            lock (GateFor(h))
+                            int idx = Interlocked.Increment(ref next);
+                            if (idx >= todo.Count) break;
+                            string h = todo[idx];
+                            try
                             {
-                                Entry old;
-                                bool fresh;
-                                lock (cacheLock)
+                                lock (GateFor(h))
                                 {
-                                    Entry e;
-                                    fresh = cache.TryGetValue(h, out e) && e.Ips.Count > 0
-                                        && e.ExpireUtc - DateTime.UtcNow >= TimeSpan.FromMinutes(10);
-                                    cache.TryGetValue(h, out old);
+                                    Entry old;
+                                    bool fresh;
+                                    lock (cacheLock)
+                                    {
+                                        Entry e;
+                                        fresh = cache.TryGetValue(h, out e) && e.Ips.Count > 0
+                                            && e.ExpireUtc - DateTime.UtcNow >= TimeSpan.FromMinutes(10);
+                                        cache.TryGetValue(h, out old);
+                                    }
+                                    if (!fresh) ResolveCore(h, old);
                                 }
-                                if (!fresh) ResolveCore(h, old);
                             }
+                            catch { }
                         }
-                        catch { }
+                    }
+                    finally
+                    {
+                        // 最后一个保鲜线程结束时复位忙标志；线程全部退出，不常驻
+                        if (Interlocked.Decrement(ref keepFreshAlive) <= 0)
+                            Interlocked.Exchange(ref keepFreshBusy, 0);
                     }
                 });
                 t.IsBackground = true;
