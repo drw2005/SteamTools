@@ -76,9 +76,11 @@ namespace GitHubAccel
 
         // 顶部状态区
         Label lblStatus;
+        Label lblTimer;
         Label lblSub;
         SoftButton btnToggle;
         Panel sepLinks;
+        Panel sepLinks2;
         LinkText btnLog;
         LinkText btnHosts;
 
@@ -199,23 +201,40 @@ namespace GitHubAccel
             lblStatus.Text = "● 未启动";
             lblStatus.ForeColor = FailRed;
             lblStatus.BackColor = Color.Transparent;
+            lblStatus.AutoSize = false;
+
+            // 运行计时：从主按钮里挪出来，放在「加速中」右侧（与状态同色的小号粗体）
+            lblTimer = new Label();
+            lblTimer.Font = new Font("Microsoft YaHei", 11F, FontStyle.Bold);
+            lblTimer.ForeColor = OkGreen;
+            lblTimer.BackColor = Color.Transparent;
+            lblTimer.AutoSize = false;
+            lblTimer.Text = "";
+            lblTimer.Visible = false;
 
             lblSub = new Label();
             lblSub.Font = new Font("Microsoft YaHei", 9F);
             lblSub.Text = "仅加速 GitHub（" + Program.Domains.Length + " 个域名），不改系统代理";
             lblSub.ForeColor = SubtleGray;
             lblSub.BackColor = Color.Transparent;
+            lblSub.AutoSize = false;
+            lblSub.AutoEllipsis = false;
 
-            // 主按钮：借鉴 Win10 裁剪版 Fluent 样式——启动为灰色半透明按钮（方案 A），加速中为浅色中性按钮（内嵌运行计时徽章）
+            // 主按钮：Fluent 风格两态按钮——启动为蓝色强调按钮，停止为白色中性按钮（计时已移到状态栏，不再内嵌徽章）
             btnToggle = new SoftButton(TopBack);
             btnToggle.Text = "启动加速";
             btnToggle.Font = new Font("Microsoft YaHei", 10.5F, FontStyle.Bold);
             btnToggle.Click += delegate { ToggleAccel(); };
 
-            // 主按钮右侧的竖线分隔与两个透明文字按钮（对齐 Win10 版 ActionContent 排布；顺序为「查看 hosts」「打开日志」）
+            // 主按钮右侧的竖线分隔与两个透明文字按钮（对齐 Win10 版 ActionContent 排布）：
+            // 主按钮 | 查看 hosts | 打开日志
             sepLinks = new Panel();
             sepLinks.BackColor = Color.FromArgb(209, 209, 209);
             sepLinks.TabStop = false;
+
+            sepLinks2 = new Panel();
+            sepLinks2.BackColor = Color.FromArgb(209, 209, 209);
+            sepLinks2.TabStop = false;
 
             btnLog = new LinkText(TopBack);
             btnLog.Text = "打开日志";
@@ -232,9 +251,11 @@ namespace GitHubAccel
             };
 
             pnlTop.Controls.Add(lblStatus);
+            pnlTop.Controls.Add(lblTimer);
             pnlTop.Controls.Add(lblSub);
             pnlTop.Controls.Add(btnToggle);
             pnlTop.Controls.Add(sepLinks);
+            pnlTop.Controls.Add(sepLinks2);
             pnlTop.Controls.Add(btnLog);
             pnlTop.Controls.Add(btnHosts);
 
@@ -250,23 +271,23 @@ namespace GitHubAccel
             int w = pnlTop.ClientSize.Width;
             int h = pnlTop.ClientSize.Height;
             if (w <= 0 || h <= 0) return;
-            int right = w - 24;
+            int right = w - 12; // 整体再向右挪一点（原 w - 24，右侧留白偏多）
 
-            // 按文字实际像素宽度排布：主按钮（启动/停止+计时徽章）在最左，右侧依次 竖线 / 查看 hosts / 打开日志
-            Size sLog = TextRenderer.MeasureText(btnLog.Text, btnLog.Font, new Size(1000, 100),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            Size sHosts = TextRenderer.MeasureText(btnHosts.Text, btnHosts.Font, new Size(1000, 100),
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            // 按文字实际像素宽度排布（系统开了 125%/150% 缩放时字体像素会变大，不能写死宽度）：
+            // 主按钮 | 查看 hosts | 打开日志
+            TextFormatFlags nf = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            Size sLog = TextRenderer.MeasureText(btnLog.Text, btnLog.Font, new Size(1000, 100), nf);
+            Size sHosts = TextRenderer.MeasureText(btnHosts.Text, btnHosts.Font, new Size(1000, 100), nf);
 
-            int btnH = 40;
+            int btnH = 44;
             int btnW = btnToggle.PreferredWidth;
             int linkH = Math.Max(32, Math.Max(sLog.Height, sHosts.Height) + 12);
-            int wLog = sLog.Width + 20;
-            int wHosts = sHosts.Width + 20;
-            int gap = 10;
+            int wLog = sLog.Width + 16;
+            int wHosts = sHosts.Width + 16;
+            int gap = 8;
             int sepW = 1;
 
-            int total = btnW + gap + sepW + gap + wHosts + 4 + wLog;
+            int total = btnW + gap + sepW + gap + wHosts + gap + sepW + gap + wLog;
             int x = right - total;
 
             btnToggle.SetBounds(x, (h - btnH) / 2, btnW, btnH);
@@ -274,12 +295,27 @@ namespace GitHubAccel
             sepLinks.SetBounds(x, (h - 18) / 2, sepW, 18);
             x += sepW + gap;
             btnHosts.SetBounds(x, (h - linkH) / 2, wHosts, linkH);
-            x += wHosts + 4;
+            x += wHosts + gap;
+            sepLinks2.SetBounds(x, (h - 18) / 2, sepW, 18);
+            x += sepW + gap;
             btnLog.SetBounds(x, (h - linkH) / 2, wLog, linkH);
 
-            int leftLimit = btnToggle.Left - 18;
-            lblStatus.SetBounds(20, 12, Math.Max(80, leftLimit - 20), 34);
-            lblSub.SetBounds(22, 50, Math.Max(80, leftLimit - 22), 22);
+            // 左侧状态区：右边界不能压到主按钮（留 16px），状态、计时、副标题都在这个范围内排
+            int avail = Math.Max(80, btnToggle.Left - 16 - 22);
+
+            Size sStatus = TextRenderer.MeasureText(lblStatus.Text, lblStatus.Font, new Size(1000, 100), nf);
+            Size sTimer = TextRenderer.MeasureText("00:00:00", lblTimer.Font, new Size(1000, 100), nf);
+            lblStatus.SetBounds(20, 12, sStatus.Width + 10, 34);
+            lblTimer.SetBounds(20 + sStatus.Width + 16, 17, sTimer.Width + 8, 26);
+
+            // 副标题：完整文案在可用宽度内放得下就显示完整版；放不下（如高 DPI 缩放）自动换精简版，
+            // 不再出现标签宽度不够把「不改系统代理」裁掉半句的问题。
+            string subFull = "仅加速 GitHub（" + Program.Domains.Length + " 个域名），不改系统代理";
+            string subShort = "GitHub " + Program.Domains.Length + " 个域名，不改系统代理";
+            int needFull = TextRenderer.MeasureText(subFull, lblSub.Font, new Size(1000, 100), nf).Width + 8;
+            string subText = needFull <= avail ? subFull : subShort;
+            if (lblSub.Text != subText) lblSub.Text = subText;
+            lblSub.SetBounds(22, 50, avail, 22);
         }
 
         void BuildTabs()
@@ -431,17 +467,18 @@ namespace GitHubAccel
 
         void UpdateSubLabel()
         {
-            // 运行计时放在主按钮内的徽章里（与 Win10 版一致），副标题只说明加速范围
+            // 运行计时显示在「加速中」右侧的小标签里（不再放在主按钮内嵌徽章）
             if (running)
             {
                 TimeSpan ts = DateTime.Now - startTime;
-                btnToggle.BadgeText = ts.ToString(@"hh\:mm\:ss");
+                lblTimer.Text = ts.ToString(@"hh\:mm\:ss");
+                lblTimer.Visible = true;
             }
             else
             {
-                btnToggle.BadgeText = "";
+                lblTimer.Text = "";
+                lblTimer.Visible = false;
             }
-            lblSub.Text = "仅加速 GitHub（" + Program.Domains.Length + " 个域名），不改系统代理";
         }
 
         void UpdateUiState()
@@ -453,7 +490,6 @@ namespace GitHubAccel
                 btnToggle.Text = "停止加速";
                 btnToggle.Accent = false;
                 btnToggle.StopIcon = true;
-                btnToggle.BadgeText = "00:00:00";
                 miToggle.Text = "停止加速";
                 Text = "GitHub 加速（便携版） - 加速中";
             }
@@ -464,7 +500,6 @@ namespace GitHubAccel
                 btnToggle.Text = "启动加速";
                 btnToggle.Accent = true;
                 btnToggle.StopIcon = false;
-                btnToggle.BadgeText = "";
                 miToggle.Text = "启动加速";
                 Text = "GitHub 加速（便携版） - 未启动";
             }
@@ -728,26 +763,47 @@ namespace GitHubAccel
     }
 
     /// <summary>
-    /// 主操作按钮：对齐 Win10 裁剪版的 Fluent 按钮样式。
-    /// 启动加速时为灰色半透明主按钮（深色字与闪电图标，方案 A），并带轻微立体感（上浅下深渐变、顶部高光、底部柔和投影）；
-    /// 加速中为浅色中性按钮（深色字、停止方块图标），文字右侧内嵌运行计时徽章。圆角 4px，带悬停/按下/禁用状态反馈。
+    /// 主操作按钮：Fluent 风格两态按钮。
+    /// 启动加速 = 蓝色强调实心按钮（上浅下深蓝渐变 + 顶部柔和高光 + 1px 深蓝边 + 底部投影 + 白色图标/文字）；
+    /// 停止加速 = 白色中性按钮（白到极浅灰渐变 + 浅灰边 + 轻投影 + 深色图标/文字）。
+    /// 圆角 5px；悬停整体提亮，按下变深并下沉 1px（无高光无投影）。边框一律用外/内圆角奇偶填充留 1px 环
+    /// （不用 Pen 描边，避免圆角处出现方形深色边线）。
     /// </summary>
     sealed class SoftButton : Control
     {
-        // 启动按钮采用方案 A「轻灰半透明」：用带 alpha 的黑色叠在面板底色 #F6F8FA 上（渐变/高光/投影参数见 PaintRaisedFace），
-        // 默认整体约合成 #DDDFE1，悬停加深，按下改为上深下浅；图标与文字为深色 #1A1A1A。
-        static readonly Color AccentFore = Color.FromArgb(26, 26, 26);
-        static readonly Color AccentDisabledFill = Color.FromArgb(16, 0, 0, 0);
-        static readonly Color AccentDisabledBorder = Color.FromArgb(26, 0, 0, 0);
-        static readonly Color AccentDisabledFore = Color.FromArgb(150, 150, 150);
-        static readonly Color NeutralFill = Color.White;
-        static readonly Color NeutralHover = Color.FromArgb(243, 243, 243);
-        static readonly Color NeutralPressed = Color.FromArgb(236, 236, 236);
-        static readonly Color NeutralBorder = Color.FromArgb(209, 209, 209);
+        // 蓝色强调（启动加速）
+        static readonly Color AccentFore = Color.White;
+        static readonly Color AccentBorder = Color.FromArgb(12, 92, 170);
+        static readonly Color AccentTop = Color.FromArgb(40, 130, 217);
+        static readonly Color AccentBottom = Color.FromArgb(13, 101, 185);
+        static readonly Color AccentHoverBorder = Color.FromArgb(10, 84, 156);
+        static readonly Color AccentHoverTop = Color.FromArgb(58, 145, 230);
+        static readonly Color AccentHoverBottom = Color.FromArgb(18, 112, 201);
+        static readonly Color AccentPressedBorder = Color.FromArgb(8, 74, 138);
+        static readonly Color AccentPressedTop = Color.FromArgb(10, 80, 150);
+        static readonly Color AccentPressedBottom = Color.FromArgb(14, 96, 172);
+        static readonly Color AccentDisabledBorder = Color.FromArgb(196, 204, 214);
+        static readonly Color AccentDisabledTop = Color.FromArgb(232, 236, 242);
+        static readonly Color AccentDisabledBottom = Color.FromArgb(220, 226, 234);
+        static readonly Color AccentDisabledFore = Color.FromArgb(146, 154, 164);
+
+        // 白色中性（停止加速）
         static readonly Color NeutralFore = Color.FromArgb(26, 26, 26);
+        static readonly Color NeutralBorder = Color.FromArgb(201, 206, 214);
+        static readonly Color NeutralTop = Color.White;
+        static readonly Color NeutralBottom = Color.FromArgb(245, 247, 250);
+        static readonly Color NeutralHoverBorder = Color.FromArgb(184, 191, 200);
+        static readonly Color NeutralHoverTop = Color.FromArgb(252, 253, 254);
+        static readonly Color NeutralHoverBottom = Color.FromArgb(238, 242, 247);
+        static readonly Color NeutralPressedBorder = Color.FromArgb(176, 183, 193);
+        static readonly Color NeutralPressedTop = Color.FromArgb(229, 235, 242);
+        static readonly Color NeutralPressedBottom = Color.FromArgb(240, 244, 248);
+        static readonly Color NeutralDisabledBorder = Color.FromArgb(224, 224, 224);
+        static readonly Color NeutralDisabledTop = Color.FromArgb(250, 250, 250);
+        static readonly Color NeutralDisabledBottom = Color.FromArgb(245, 245, 245);
+        static readonly Color NeutralDisabledFore = Color.FromArgb(160, 160, 160);
 
         readonly Color panelBack;
-        readonly Font badgeFont;
         bool hover;
         bool pressed;
         bool accent = true;
@@ -756,7 +812,6 @@ namespace GitHubAccel
         public SoftButton(Color panelBack)
         {
             this.panelBack = panelBack;
-            badgeFont = new Font("Microsoft YaHei", 8.5F);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = panelBack;
@@ -764,7 +819,7 @@ namespace GitHubAccel
             TabStop = true;
         }
 
-        /// <summary>true=灰色半透明主按钮（启动加速）；false=浅色中性按钮（停止加速）。</summary>
+        /// <summary>true=蓝色强调按钮（启动加速）；false=白色中性按钮（停止加速）。</summary>
         public bool Accent
         {
             get { return accent; }
@@ -778,36 +833,15 @@ namespace GitHubAccel
             set { stopIcon = value; Invalidate(); }
         }
 
-        string badgeText = "";
-
-        /// <summary>按钮内文字右侧的计时徽章文本，空串不显示。</summary>
-        public string BadgeText
-        {
-            get { return badgeText; }
-            set
-            {
-                value = value ?? "";
-                if (badgeText == value) return;
-                badgeText = value;
-                Invalidate();
-            }
-        }
-
-        /// <summary>按文字与徽章实际像素宽度算出的按钮首选宽度（最小 160，与 Win10 版 MinWidth 一致）。</summary>
+        /// <summary>按图标与文字实际像素宽度算出的首选宽度（最小 148）。</summary>
         public int PreferredWidth
         {
             get
             {
                 Size t = TextRenderer.MeasureText(Text, Font, new Size(1000, 100),
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                int w = 14 * 2 + 16 + 8 + t.Width;
-                if (!string.IsNullOrEmpty(BadgeText))
-                {
-                    Size b = TextRenderer.MeasureText(BadgeText, badgeFont, new Size(1000, 100),
-                        TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                    w += 8 + b.Width + 12;
-                }
-                return Math.Max(160, w);
+                int w = 18 * 2 + 16 + 8 + t.Width;
+                return Math.Max(148, w);
             }
         }
 
@@ -877,39 +911,18 @@ namespace GitHubAccel
             int cy = dy + faceH / 2;                    // 图标与文字在按钮面内垂直居中
             Rectangle r = new Rectangle(0, dy, Width - 1, faceH - 1 - dy);
 
-            Color fore;
-            if (accent)
-            {
-                fore = disabled ? AccentDisabledFore : AccentFore;
-                PaintRaisedFace(g, r, faceH, disabled);
-            }
-            else
-            {
-                fore = disabled ? Color.FromArgb(150, 150, 150) : NeutralFore;
-                PaintShadow(g, faceH);
-                // 边框用“外环 + 内芯”两次圆角填充留出 1px 环（不用 Pen 描边，避免圆角处出现方形边线）
-                Rectangle ri = new Rectangle(1, r.Y + 1, r.Width - 2, r.Height - 2);
-                FillRing(g, r, 4, ri, 3, NeutralBorder);
-                Color fill = disabled ? Color.FromArgb(248, 248, 248) : pressed ? NeutralPressed : hover ? NeutralHover : NeutralFill;
-                using (GraphicsPath inner = RoundRect(ri, 3))
-                using (SolidBrush bi = new SolidBrush(fill)) g.FillPath(bi, inner);
-            }
+            PaintFace(g, r, faceH, disabled, accent);
+
+            Color fore = accent
+                ? (disabled ? AccentDisabledFore : AccentFore)
+                : (disabled ? NeutralDisabledFore : NeutralFore);
 
             const int iconSize = 16;
             const int gapIcon = 8;
             Size ts = TextRenderer.MeasureText(Text, Font, new Size(1000, 100),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            string badge = BadgeText ?? "";
-            int badgeW = 0;
-            Size bs = Size.Empty;
-            if (badge.Length > 0)
-            {
-                bs = TextRenderer.MeasureText(badge, badgeFont, new Size(1000, 100),
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                badgeW = bs.Width + 12;
-            }
 
-            int total = iconSize + gapIcon + ts.Width + (badgeW > 0 ? 8 + badgeW : 0);
+            int total = iconSize + gapIcon + ts.Width;
             int x = (Width - total) / 2;
 
             DrawIcon(g, new Rectangle(x, cy - iconSize / 2, iconSize, iconSize), fore);
@@ -917,30 +930,81 @@ namespace GitHubAccel
 
             TextRenderer.DrawText(g, Text, Font, new Point(x, cy - ts.Height / 2), fore,
                 TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-            x += ts.Width;
+        }
 
-            if (badgeW > 0)
+        /// <summary>
+        /// 画按钮面：蓝色强调 / 白色中性共用一套结构——底部柔和投影、1px 圆角边框环、垂直渐变面、
+        /// 顶部柔和高光（白色渐隐）、顶边 1px 高光线。按下时去掉投影与高光并改为上深下浅（配合下沉 1px）。
+        /// </summary>
+        void PaintFace(Graphics g, Rectangle r, int faceH, bool disabled, bool accentFace)
+        {
+            if (r.Width <= 8 || r.Height <= 8) return;
+            const int outerR = 5, innerR = 4;
+            Rectangle ri = new Rectangle(1, r.Y + 1, r.Width - 2, r.Height - 2);
+
+            Color cTop, cBot, cBorder;
+            if (accentFace)
             {
-                x += 8;
-                Rectangle br = new Rectangle(x, cy - 10, badgeW, 20);
-                using (GraphicsPath bp = RoundRect(br, 4))
+                if (disabled) { cTop = AccentDisabledTop; cBot = AccentDisabledBottom; cBorder = AccentDisabledBorder; }
+                else if (pressed) { cTop = AccentPressedTop; cBot = AccentPressedBottom; cBorder = AccentPressedBorder; }
+                else if (hover) { cTop = AccentHoverTop; cBot = AccentHoverBottom; cBorder = AccentHoverBorder; }
+                else { cTop = AccentTop; cBot = AccentBottom; cBorder = AccentBorder; }
+            }
+            else
+            {
+                if (disabled) { cTop = NeutralDisabledTop; cBot = NeutralDisabledBottom; cBorder = NeutralDisabledBorder; }
+                else if (pressed) { cTop = NeutralPressedTop; cBot = NeutralPressedBottom; cBorder = NeutralPressedBorder; }
+                else if (hover) { cTop = NeutralHoverTop; cBot = NeutralHoverBottom; cBorder = NeutralHoverBorder; }
+                else { cTop = NeutralTop; cBot = NeutralBottom; cBorder = NeutralBorder; }
+            }
+
+            if (!pressed && !disabled)
+                PaintShadow(g, faceH, accentFace ? 18 : 12, accentFace ? 20 : 14, accentFace ? 15 : 10);
+
+            // 1px 圆角边框环（外圆角 r 减内圆角 ri，奇偶填充只留环本身，不会压暗按钮面）
+            FillRing(g, r, outerR, ri, innerR, cBorder);
+
+            using (GraphicsPath inner = RoundRect(ri, innerR))
+            {
+                Rectangle br = new Rectangle(ri.X, ri.Y, ri.Width + 1, ri.Height + 1);
+                using (LinearGradientBrush lg = new LinearGradientBrush(br, cTop, cBot, LinearGradientMode.Vertical))
+                    g.FillPath(lg, inner);
+
+                // 顶部内高光：从顶边往下渐隐（按下或禁用不画）
+                if (!pressed && !disabled)
                 {
-                    // Win10 版用 SubtleFillColorSecondaryBrush：强调按钮上为半透明白，中性按钮上为淡灰
-                    Color badgeBack = accent ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(16, 0, 0, 0);
-                    Color badgeFore = accent ? Color.White : Color.FromArgb(93, 93, 93);
-                    using (SolidBrush b = new SolidBrush(badgeBack)) g.FillPath(b, bp);
-                    TextRenderer.DrawText(g, badge, badgeFont, br, badgeFore,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
-                        TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+                    int sheen = accentFace ? (hover ? 80 : 60) : (hover ? 120 : 96);
+                    using (LinearGradientBrush sg = new LinearGradientBrush(br,
+                        Color.White, Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                    {
+                        ColorBlend cb = new ColorBlend(3);
+                        cb.Colors = new Color[]
+                        {
+                            Color.FromArgb(sheen, 255, 255, 255),
+                            Color.FromArgb(sheen / 2, 255, 255, 255),
+                            Color.FromArgb(0, 255, 255, 255),
+                        };
+                        cb.Positions = new float[] { 0f, 0.42f, 1f };
+                        sg.InterpolationColors = cb;
+                        g.FillPath(sg, inner);
+                    }
                 }
+            }
+
+            // 顶边 1px 高光线（两端避开圆角），是"凸起"最直接的一笔
+            if (!disabled)
+            {
+                int hlA = pressed ? 28 : (accentFace ? 105 : 220);
+                using (Pen hl = new Pen(Color.FromArgb(hlA, 255, 255, 255), 1f))
+                    g.DrawLine(hl, r.X + 7, r.Y + 1.5f, r.Right - 7, r.Y + 1.5f);
             }
         }
 
         /// <summary>
         /// 按钮面下方的柔和投影：紧贴下沿最深、往下变窄变淡，让按钮看起来浮在面板上。
-        /// 只在按钮下沿以下的区域绘制，避免与半透明按钮面叠出接缝；按下或禁用时不画。
+        /// 只在按钮下沿以下的区域绘制，避免与按钮面叠出接缝；按下或禁用时不画。
         /// </summary>
-        void PaintShadow(Graphics g, int faceH)
+        void PaintShadow(Graphics g, int faceH, int a1, int a2, int a3)
         {
             if (pressed || !Enabled || Width < 40) return;
             Region old = g.Clip.Clone();
@@ -948,13 +1012,13 @@ namespace GitHubAccel
             try
             {
                 using (GraphicsPath p1 = RoundRect(new Rectangle(1, faceH - 2, Width - 3, 4), 3))
-                using (SolidBrush b1 = new SolidBrush(Color.FromArgb(11, 0, 0, 0)))
+                using (SolidBrush b1 = new SolidBrush(Color.FromArgb(a1, 0, 0, 0)))
                     g.FillPath(b1, p1);
                 using (GraphicsPath p2 = RoundRect(new Rectangle(4, faceH - 2, Width - 9, 5), 3))
-                using (SolidBrush b2 = new SolidBrush(Color.FromArgb(13, 0, 0, 0)))
+                using (SolidBrush b2 = new SolidBrush(Color.FromArgb(a2, 0, 0, 0)))
                     g.FillPath(b2, p2);
                 using (GraphicsPath p3 = RoundRect(new Rectangle(10, faceH - 2, Width - 21, 4), 2))
-                using (SolidBrush b3 = new SolidBrush(Color.FromArgb(11, 0, 0, 0)))
+                using (SolidBrush b3 = new SolidBrush(Color.FromArgb(a3, 0, 0, 0)))
                     g.FillPath(b3, p3);
             }
             finally
@@ -962,64 +1026,6 @@ namespace GitHubAccel
                 g.Clip = old;
                 old.Dispose();
             }
-        }
-
-        /// <summary>
-        /// 方案 A 灰色半透明按钮的"浮起"画法：在面板底色上叠带 alpha 的黑色，
-        /// 用上浅下深的垂直渐变 + 顶部柔和高光 + 底部外投影 + 1px 顶边高光线做出凸起感；
-        /// 边框用“外层圆角填充 + 内层圆角填充”留出 1px 环（不用 Pen 描边，避免圆角处出现方形深色边线）；
-        /// 按下时去掉投影与高光、改为上深下浅（配合下沉 1px），读出被压下去的感觉。
-        /// </summary>
-        void PaintRaisedFace(Graphics g, Rectangle r, int faceH, bool disabled)
-        {
-            if (r.Width <= 6 || r.Height <= 6) return;
-            Rectangle ri = new Rectangle(1, r.Y + 1, r.Width - 2, r.Height - 2);
-
-            if (disabled)
-            {
-                FillRing(g, r, 4, ri, 3, AccentDisabledBorder);
-                using (GraphicsPath inner = RoundRect(ri, 3))
-                using (SolidBrush bi = new SolidBrush(AccentDisabledFill)) g.FillPath(bi, inner);
-                return;
-            }
-
-            PaintShadow(g, faceH);
-
-            int aTop, aBottom, sheen, borderA;
-            if (pressed)
-            {
-                // 按下：上深下浅、无高光、无投影 = 凹下去
-                aTop = 62; aBottom = 46; sheen = 0; borderA = 86;
-            }
-            else if (hover)
-            {
-                aTop = 22; aBottom = 44; sheen = 72; borderA = 76;
-            }
-            else
-            {
-                aTop = 14; aBottom = 36; sheen = 56; borderA = 66;
-            }
-
-            // 1px 圆角边框环（外圆角 r 减内圆角 ri，奇偶填充只留环本身，不会压暗按钮面）
-            FillRing(g, r, 4, ri, 3, Color.FromArgb(borderA, 0, 0, 0));
-
-            using (GraphicsPath inner = RoundRect(ri, 3))
-            {
-                Rectangle br = new Rectangle(ri.X, ri.Y, ri.Width + 1, ri.Height + 1);
-                using (LinearGradientBrush lg = new LinearGradientBrush(br,
-                    Color.FromArgb(aTop, 0, 0, 0), Color.FromArgb(aBottom, 0, 0, 0), LinearGradientMode.Vertical))
-                    g.FillPath(lg, inner);
-                if (sheen > 0)
-                {
-                    using (LinearGradientBrush sg = new LinearGradientBrush(br,
-                        Color.FromArgb(sheen, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
-                        g.FillPath(sg, inner);
-                }
-            }
-
-            // 顶边 1px 高光线（两端避开圆角），是"凸起"最直接的一笔
-            using (Pen hl = new Pen(Color.FromArgb(pressed ? 90 : 205, 255, 255, 255), 1f))
-                g.DrawLine(hl, r.X + 6, r.Y + 1.5f, r.Right - 6, r.Y + 1.5f);
         }
 
         /// <summary>用“外圆角矩形 + 内圆角矩形”的奇偶填充只画两者之间 1px 宽的环，作为圆角边框。</summary>
