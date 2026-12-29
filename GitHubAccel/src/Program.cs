@@ -838,13 +838,11 @@ namespace GitHubAccel
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            bool wasPressed = pressed;
+            // 点击由 Control 自带的 StandardClick 行为触发（鼠标在按钮内抬起左键会 Raise Click），
+            // 这里只负责复位按下状态的绘制；不要手动再调 OnClick，否则会触发两次导致“启动后立刻停止”。
             pressed = false;
             Invalidate();
             base.OnMouseUp(e);
-            // 继承 Control 后没有 Button 自带的点击触发：在按钮内抬起左键时补发 Click
-            if (wasPressed && e.Button == MouseButtons.Left && Enabled && ClientRectangle.Contains(e.Location))
-                OnClick(EventArgs.Empty);
         }
 
         protected override void OnKeyDown(KeyEventArgs e)
