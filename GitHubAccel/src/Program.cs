@@ -443,7 +443,14 @@ namespace GitHubAccel
             miRemoveCert.Click += delegate
             {
                 bool ok = CertManager.UninstallCa(Log);
-                try { tray.ShowBalloonTip(2000, "GitHub 加速", ok ? "已卸载本地根证书" : "根证书未卸载，详见日志", ToolTipIcon.Info); } catch { }
+                if (ok)
+                {
+                    // 证书已卸载，浏览器不再信任本地证书；同步关闭图片域名本地终结通道，
+                    // 避免继续用它握手失败刷屏日志（图片域名退回透传；重新启动加速会重新装回证书并启用）
+                    try { proxy.SetMitmCertificate(null); } catch { }
+                    if (running) Log("根证书已卸载：图片域名通道已关闭（*.githubusercontent.com 退回透传）。重新启动加速会自动重新安装证书并恢复图片通道。");
+                }
+                try { tray.ShowBalloonTip(2000, "GitHub 加速", ok ? "已卸载本地根证书（图片通道已关闭）" : "根证书未卸载，详见日志", ToolTipIcon.Info); } catch { }
             };
 
             ToolStripMenuItem miExit = new ToolStripMenuItem("退出");
