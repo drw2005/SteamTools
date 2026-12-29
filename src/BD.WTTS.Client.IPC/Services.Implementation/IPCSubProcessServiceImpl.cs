@@ -124,8 +124,9 @@ public sealed partial class IPCSubProcessServiceImpl : IPCSubProcessService
         string? debugAcceleratorPath = null;
 #if DEBUG
         // Debug builds load the accelerator from the project output rather than modules/.
-        var mainName = OperatingSystem.IsWindows() ? "Steam++.exe" : "Steam++";
-        var mainPath = string.Equals(Path.GetFileName(procPath), mainName, StringComparison.OrdinalIgnoreCase) ? procPath : fn;
+        var debugMainPathIsMain = IsAllowedMainProcessName(Path.GetFileName(procPath),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        var mainPath = debugMainPathIsMain ? procPath : fn;
         var directory = Directory.GetParent(Path.GetFullPath(mainPath));
         while (directory != null && !File.Exists(Path.Combine(directory.FullName, "WattToolkit.slnx")))
             directory = directory.Parent;
@@ -137,6 +138,15 @@ public sealed partial class IPCSubProcessServiceImpl : IPCSubProcessService
             AssemblyInfo.ValidateAssembly(fn);
     }
 
+    /// <summary>裁剪版主程序改名为 GitHubAccel.exe，同时兼容上游的 Steam++.exe / Steam++ 名称。</summary>
+    static bool IsAllowedMainProcessName(string fileName, StringComparison comparison)
+    {
+        if (OperatingSystem.IsWindows())
+            return string.Equals(fileName, "GitHubAccel.exe", comparison) ||
+                string.Equals(fileName, "Steam++.exe", comparison);
+        return string.Equals(fileName, "Steam++", comparison);
+    }
+
     static bool IsAllowedPeerPath(string localPath, string peerPath, string? debugAcceleratorPath)
     {
         localPath = Path.GetFullPath(localPath);
@@ -145,11 +155,10 @@ public sealed partial class IPCSubProcessServiceImpl : IPCSubProcessService
         if (string.Equals(localPath, peerPath, comparison))
             return true;
 
-        var mainName = OperatingSystem.IsWindows() ? "Steam++.exe" : "Steam++";
         var acceleratorName = OperatingSystem.IsWindows() ? "Steam++.Accelerator.exe" : "Steam++.Accelerator";
-        var mainPath = string.Equals(Path.GetFileName(localPath), mainName, comparison) ? localPath : peerPath;
+        var mainPath = IsAllowedMainProcessName(Path.GetFileName(localPath), comparison) ? localPath : peerPath;
         var acceleratorPath = mainPath == localPath ? peerPath : localPath;
-        if (!string.Equals(Path.GetFileName(mainPath), mainName, comparison) ||
+        if (!IsAllowedMainProcessName(Path.GetFileName(mainPath), comparison) ||
             !string.Equals(Path.GetFileName(acceleratorPath), acceleratorName, comparison))
             return false;
 

@@ -14,6 +14,22 @@ public sealed partial class MainWindowViewModel : WindowViewModel
 
     #endregion
 
+    /// <summary>读取程序目录的 VERSION 文件（GitHubAccel 版本号，如 1.0、1.01）；没有时回退 1.0。</summary>
+    static string GetGitHubAccelVersion()
+    {
+        try
+        {
+            var path = System.IO.Path.Combine(AppContext.BaseDirectory, "VERSION");
+            if (System.IO.File.Exists(path))
+            {
+                var ver = System.IO.File.ReadAllText(path).Trim();
+                if (!string.IsNullOrEmpty(ver)) return ver;
+            }
+        }
+        catch { }
+        return "1.0";
+    }
+
     public ObservableCollection<TabItemViewModel> TabItems { get; }
 
     public ImmutableArray<TabItemViewModel> FooterTabItems { get; }
@@ -25,7 +41,7 @@ public sealed partial class MainWindowViewModel : WindowViewModel
             //var platformService = IPlatformService.Instance;
             //var adminTag = platformService.IsAdministrator ? (OperatingSystem.IsWindows() ? " (Administrator)" : " (Root)") : string.Empty;
             //var title = $"{AssemblyInfo.Trademark} {RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()} v{AssemblyInfo.InformationalVersion} for {AboutPageViewModel.GetOSName()}{adminTag}";
-            var title = AssemblyInfo.Trademark;
+            var title = $"GitHubAccel v{GetGitHubAccelVersion()}";
 #if DEBUG
             title = $"[Debug] {title}";
 #endif

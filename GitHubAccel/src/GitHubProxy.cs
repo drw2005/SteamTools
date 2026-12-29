@@ -119,8 +119,15 @@ namespace GitHubAccel
             {
                 if (running)
                 {
-                    if (st.Tls) ThreadPool.QueueUserWorkItem(HandleTls, client);
-                    else ThreadPool.QueueUserWorkItem(HandleHttp, client);
+                    // 每条连接用独立线程处理，不能交给线程池：Relay 会阻塞到连接关闭，
+                    // 而浏览器的 HTTP/2 长连接会一直保持，线程池线程会被逐个占满，
+                    // 后加载的图片等请求只能排队，表现为页面能开但图片打叉。
+                    ThreadStart work;
+                    if (st.Tls) work = delegate { HandleTls(client); };
+                    else work = delegate { HandleHttp(client); };
+                    Thread t = new Thread(work, 256 * 1024);
+                    t.IsBackground = true;
+                    t.Start();
                 }
                 else
                 {

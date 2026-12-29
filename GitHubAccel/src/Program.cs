@@ -118,7 +118,7 @@ namespace GitHubAccel
         {
             proxy = new GitHubProxy(Log);
 
-            Text = "GitHub 加速（便携版）";
+            Text = "GitHub 加速（便携版） v" + AppInfo.Version;
             ClientSize = new Size(760, 580);
             MinimumSize = new Size(700, 520);
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -170,7 +170,7 @@ namespace GitHubAccel
                 LayoutTab1();
                 LayoutTab2();
                 UpdateUiState();
-                Log("就绪。点击右上角「启动加速」后，会写入 hosts 并启动本地 443/80 转发。");
+                Log("GitHubAccel v" + AppInfo.Version + " 就绪。点击右上角「启动加速」后，会写入 hosts 并启动本地 443/80 转发。");
                 Log("日志同时写入：" + LogFilePath());
                 Log("关闭或最小化窗口会缩到右下角托盘，加速继续运行；真正退出请用托盘图标右键菜单的「退出」。");
                 if (HostsManager.HasBlock())
@@ -430,7 +430,7 @@ namespace GitHubAccel
         {
             tray = new NotifyIcon();
             try { tray.Icon = Icon; } catch { tray.Icon = SystemIcons.Shield; }
-            tray.Text = "GitHub 加速";
+            tray.Text = "GitHub 加速 v" + AppInfo.Version;
             ContextMenuStrip menu = new ContextMenuStrip();
 
             ToolStripMenuItem miShow = new ToolStripMenuItem("显示窗口");
@@ -491,7 +491,7 @@ namespace GitHubAccel
                 btnToggle.Accent = false;
                 btnToggle.StopIcon = true;
                 miToggle.Text = "停止加速";
-                Text = "GitHub 加速（便携版） - 加速中";
+                Text = "GitHub 加速（便携版） v" + AppInfo.Version + " - 加速中";
             }
             else
             {
@@ -501,7 +501,7 @@ namespace GitHubAccel
                 btnToggle.Accent = true;
                 btnToggle.StopIcon = false;
                 miToggle.Text = "启动加速";
-                Text = "GitHub 加速（便携版） - 未启动";
+                Text = "GitHub 加速（便携版） v" + AppInfo.Version + " - 未启动";
             }
             btnToggle.Enabled = !busy;
             try
