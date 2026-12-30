@@ -206,9 +206,15 @@ namespace GitHubAccel
             Log("本地反代已停止");
         }
 
-        void HandleTls(object state)
+        /// <summary>
+        /// 透传域名的 TLS 处理：读完 ClientHello 后，不再以「TCP 先连上」为准，
+        /// 而是把缓存的 ClientHello 同时发给最多 6 个候选 IP，谁先回出第一段数据（ServerHello）谁胜出；
+        /// TCP 能连但 TLS 一直不回/被重置的 IP 会被跳过并冷却 90 秒，避免竞速选中坏节点导致浏览器打不开。
+        /// </summary>
+        void HandleTls(TcpClient client)
         {
-            TcpClient client = (TcpClient)state;
+            TcpClient target = null;
+            NetworkStream ts = null;
             try
             {
                 client.NoDelay = true;
@@ -237,33 +243,70 @@ namespace GitHubAccel
                     return;
                 }
 
-                TcpClient target = ConnectWithRetry(host, 443);
-                if (target == null)
+                TlsRaceWinner win = null;
+                for (int attempt = 0; attempt < 2 && win == null; attempt++)
                 {
+                    if (attempt == 1)
+                    {
+                        DohResolver.Invalidate(host);
+                        Log("重试：清除 " + host + " 的解析缓存后重新解析");
+                    }
+                    List<IPAddress> ips = DohResolver.Resolve(host);
+                    if (ips == null || ips.Count == 0)
+                    {
+                        if (attempt == 0) continue;
+                        Log("DNS 解析失败：" + host);
+                        break;
+                    }
+                    List<IPAddress> candidates = SelectTlsCandidates(host, ips);
+                    win = RaceTlsStart(host, candidates, buf, len);
+                }
+                if (win == null)
+                {
+                    Log("连接失败（TLS 无响应）：" + host + ":443");
                     CloseQuietly(client);
                     return;
                 }
 
+                target = win.Client;
+                ts = win.Stream;
+                MarkGood(BadKey(host, win.Ip));
+                try { DohResolver.RecordSuccess(host, win.Ip); } catch { }
+
+                cs.ReadTimeout = 10000;
+                ts.ReadTimeout = 10000;
                 try
                 {
-                    cs.ReadTimeout = Timeout.Infinite;
-                    target.NoDelay = true;
-                    NetworkStream ts = target.GetStream();
-                    ts.Write(buf, 0, len);
-                    ts.Flush();
-                    Relay(client, cs, target, ts);
+                    cs.Write(win.First, 0, win.FirstLen);
+                    cs.Flush();
                 }
-                finally
+                catch
                 {
                     CloseQuietly(target);
                     CloseQuietly(client);
+                    return;
                 }
+                Relay(client, cs, target, ts);
             }
             catch (Exception ex)
             {
                 Log("TLS 转发异常：" + ex.Message);
+            }
+            finally
+            {
+                CloseQuietly(target);
                 CloseQuietly(client);
             }
+        }
+
+        sealed class TlsRaceWinner
+        {
+            public TcpClient Client;
+            public NetworkStream Stream;
+            public byte[] First;
+            public int FirstLen;
+            public IPAddress Ip;
+            public long ElapsedMs;
         }
 
         void HandleHttp(object state)
@@ -335,41 +378,242 @@ namespace GitHubAccel
             }
         }
 
-        /// <summary>浏览器连接空闲超过该时间就主动断开，避免复用到已被中间设备静默回收的半开连接。</summary>
-        const int IdleTimeoutMs = 65000;
+        // ===== TLS 首字节竞速 =====
+        const int ConnectTimeoutPerIpMs = 2000;
+        const int FirstByteTimeoutMs = 2600;
+        const int TlsWaveSize = 6;
+        const int BadIpSeconds = 90;
 
-        /// <summary>双向转发；不做 TLS 解密，原样透传字节。空闲超时后结束转发，浏览器下次请求会自动建新连接。</summary>
+        static readonly object badLock = new object();
+        static readonly Dictionary<string, DateTime> badUntil =
+            new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        static string BadKey(string host, IPAddress ip) { return host + "|" + ip; }
+
+        static bool IsBadNow(string key)
+        {
+            lock (badLock)
+            {
+                DateTime t;
+                return badUntil.TryGetValue(key, out t) && t > DateTime.UtcNow;
+            }
+        }
+
+        static void MarkBad(string key)
+        {
+            lock (badLock)
+            {
+                badUntil[key] = DateTime.UtcNow.AddSeconds(BadIpSeconds);
+                // 极端情况下防止字典无限增长；清空后重新学习即可
+                if (badUntil.Count > 512) badUntil.Clear();
+            }
+        }
+
+        static void MarkGood(string key)
+        {
+            lock (badLock) { badUntil.Remove(key); }
+        }
+
+        /// <summary>优先选未被冷却的候选；冷却中的节点太多或健康节点不足 2 个时仍放进来兜底。</summary>
+        static List<IPAddress> SelectTlsCandidates(string host, List<IPAddress> ips)
+        {
+            List<IPAddress> good = new List<IPAddress>();
+            List<IPAddress> bad = new List<IPAddress>();
+            for (int i = 0; i < ips.Count; i++)
+            {
+                if (IsBadNow(BadKey(host, ips[i]))) bad.Add(ips[i]);
+                else good.Add(ips[i]);
+            }
+            List<IPAddress> source = good.Count >= 2 ? good : ips;
+            List<IPAddress> result = new List<IPAddress>();
+            for (int i = 0; i < source.Count && result.Count < TlsWaveSize; i++) result.Add(source[i]);
+            return result;
+        }
+
+        /// <summary>
+        /// 把 ClientHello 同时发给多个候选 IP，返回最先回出字节（ServerHello）的那个连接。
+        /// 全部候选 2+2.6 秒内都没有响应则返回 null，由调用方清缓存重试或报错。
+        /// 失败的 IP 记入 90 秒冷却；期间成功过的 IP 一票恢复。
+        /// </summary>
+        TlsRaceWinner RaceTlsStart(string host, List<IPAddress> candidates, byte[] hello, int helloLen)
+        {
+            if (candidates == null || candidates.Count == 0) return null;
+            object gate = new object();
+            TlsRaceWinner winner = null;
+            bool abandoned = false;
+            int done = 0;
+            int failedSnapshot = 0;
+            string failSnapshot = "";
+            DateTime start = DateTime.UtcNow;
+            using (ManualResetEvent doneEvent = new ManualResetEvent(false))
+            {
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    IPAddress ip = candidates[i];
+                    Thread t = new Thread(delegate()
+                    {
+                        TcpClient c = null;
+                        NetworkStream ns = null;
+                        byte[] first = null;
+                        string fail = null;
+                        try
+                        {
+                            c = new TcpClient(ip.AddressFamily);
+                            IAsyncResult ar = c.BeginConnect(ip, 443, null, null);
+                            if (!ar.AsyncWaitHandle.WaitOne(ConnectTimeoutPerIpMs, false)) fail = "TCP 超时";
+                            else
+                            {
+                                c.EndConnect(ar);
+                                c.NoDelay = true;
+                                ns = c.GetStream();
+                                ns.WriteTimeout = 2000;
+                                ns.Write(hello, 0, helloLen);
+                                ns.Flush();
+                                ns.ReadTimeout = FirstByteTimeoutMs;
+                                byte[] tmp = new byte[8192];
+                                int k = ns.Read(tmp, 0, tmp.Length);
+                                if (k > 0)
+                                {
+                                    first = new byte[k];
+                                    Buffer.BlockCopy(tmp, 0, first, 0, k);
+                                }
+                                else fail = "对端关闭";
+                            }
+                        }
+                        catch (IOException ex)
+                        {
+                            SocketException se = ex.InnerException as SocketException;
+                            fail = (se != null && se.SocketErrorCode == SocketError.TimedOut) ? "TLS 无响应" : "连接被重置";
+                        }
+                        catch (Exception ex) { fail = ex.Message; }
+
+                        bool isWinner = false;
+                        lock (gate)
+                        {
+                            if (first != null && winner == null && !abandoned)
+                            {
+                                TlsRaceWinner w = new TlsRaceWinner();
+                                w.Client = c;
+                                w.Stream = ns;
+                                w.First = first;
+                                w.FirstLen = first.Length;
+                                w.Ip = ip;
+                                w.ElapsedMs = (long)(DateTime.UtcNow - start).TotalMilliseconds;
+                                winner = w;
+                                isWinner = true;
+                                try { doneEvent.Set(); } catch { }
+                            }
+                            else
+                            {
+                                done++;
+                                if (fail != null)
+                                {
+                                    failedSnapshot++;
+                                    MarkBad(BadKey(host, ip));
+                                    if (failSnapshot.Length < 160)
+                                        failSnapshot += (failSnapshot.Length > 0 ? "、" : "") + ip + "(" + fail + ")";
+                                }
+                                if (done >= candidates.Count && winner == null)
+                                {
+                                    try { doneEvent.Set(); } catch { }
+                                }
+                            }
+                        }
+                        if (!isWinner && c != null) { try { c.Close(); } catch { } }
+                    });
+                    t.IsBackground = true;
+                    t.Start();
+                }
+                doneEvent.WaitOne(ConnectTimeoutPerIpMs + FirstByteTimeoutMs + 700, false);
+                lock (gate)
+                {
+                    if (winner == null) abandoned = true;
+                }
+            }
+            TlsRaceWinner result = winner;
+            if (result != null)
+            {
+                MarkGood(BadKey(host, result.Ip));
+                if (failedSnapshot > 0)
+                    Log("TLS 候选无响应（" + host + "）：跳过 " + failedSnapshot + " 个"
+                        + (failSnapshot.Length > 0 ? "[" + failSnapshot + "]" : "")
+                        + "，改用 " + result.Ip + "（" + result.ElapsedMs + " ms）");
+                else if (result.ElapsedMs > 1500)
+                    Log("TLS 上游响应慢（" + host + "）：" + result.Ip + " 首字节 " + result.ElapsedMs + " ms");
+            }
+            return result;
+        }
+
+        /// <summary>浏览器连接在两个方向都没有数据超过 75 秒才回收；单向空闲不会半关连接。</summary>
+        const int IdleTimeoutMs = 75000;
+
+        sealed class RelayState
+        {
+            public long LastTicks;
+        }
+
+        /// <summary>双向转发；不做 TLS 解密，原样透传字节。空闲超时（两个方向都无流量）后整体关闭。</summary>
         static void Relay(TcpClient a, NetworkStream sa, TcpClient b, NetworkStream sb)
         {
-            try { sa.ReadTimeout = IdleTimeoutMs; } catch { }
-            try { sb.ReadTimeout = IdleTimeoutMs; } catch { }
+            RelayState st = new RelayState();
+            st.LastTicks = DateTime.UtcNow.Ticks;
+            try { sa.ReadTimeout = 10000; } catch { }
+            try { sb.ReadTimeout = 10000; } catch { }
+            try { sa.WriteTimeout = 15000; } catch { }
+            try { sb.WriteTimeout = 15000; } catch { }
+
+            bool[] upIdle = new bool[1];
             Thread up = new Thread(delegate()
             {
-                Copy(sa, sb);
-                try { b.Client.Shutdown(SocketShutdown.Send); } catch { }
+                upIdle[0] = Pump(sa, sb, st);
+                if (!upIdle[0]) { try { b.Client.Shutdown(SocketShutdown.Send); } catch { } }
             });
             up.IsBackground = true;
             up.Start();
 
-            Copy(sb, sa);
-            try { a.Client.Shutdown(SocketShutdown.Send); } catch { }
-            up.Join(30000);
+            bool downIdle = Pump(sb, sa, st);
+            if (downIdle || upIdle[0])
+            {
+                // 空闲回收：直接关闭两端，让浏览器立刻收到断开并重建连接
+                CloseQuietly(a);
+                CloseQuietly(b);
+            }
+            else
+            {
+                try { a.Client.Shutdown(SocketShutdown.Send); } catch { }
+            }
+            up.Join(10000);
         }
 
-        static void Copy(Stream src, Stream dst)
+        /// <summary>单向搬运；返回 true 表示因双向空闲超过 IdleTimeoutMs 而退出。</summary>
+        static bool Pump(Stream src, Stream dst, RelayState st)
         {
             byte[] buffer = new byte[16384];
+            long idleTicks = TimeSpan.FromMilliseconds(IdleTimeoutMs).Ticks;
             try
             {
                 while (true)
                 {
-                    int n = src.Read(buffer, 0, buffer.Length);
+                    int n;
+                    try { n = src.Read(buffer, 0, buffer.Length); }
+                    catch (IOException ex)
+                    {
+                        SocketException se = ex.InnerException as SocketException;
+                        if (se != null && se.SocketErrorCode == SocketError.TimedOut)
+                        {
+                            if (DateTime.UtcNow.Ticks - Interlocked.Read(ref st.LastTicks) > idleTicks) return true;
+                            continue;
+                        }
+                        break;
+                    }
                     if (n <= 0) break;
+                    Interlocked.Exchange(ref st.LastTicks, DateTime.UtcNow.Ticks);
                     dst.Write(buffer, 0, n);
                 }
             }
             catch { }
             try { dst.Flush(); } catch { }
+            return false;
         }
 
         /// <summary>
