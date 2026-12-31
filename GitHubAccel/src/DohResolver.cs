@@ -337,19 +337,20 @@ namespace GitHubAccel
             return false;
         }
 
-        static List<IPAddress> ResolveCore(string host, Entry previous)
+        /// <summary>收集候选 IP：并行 DoH + 域名种子 + 硬过滤（不做 HEAD 探测）。</summary>
+        static List<IPAddress> Gather(string host, out int dohCount, out string[] seeds, out List<IPAddress> rejected)
         {
             List<IPAddress> dohIps = QueryParallel(host);
             List<IPAddress> ips = new List<IPAddress>();
             AddUnique(ips, dohIps);
-            int dohCount = ips.Count;
-            string[] seeds = SeedIps(host);
+            dohCount = ips.Count;
+            seeds = SeedIps(host);
             AddUnique(ips, seeds);
 
             if (ips.Count == 0)
                 ips = QuerySystem(host);
 
-            List<IPAddress> rejected = new List<IPAddress>();
+            rejected = new List<IPAddress>();
             // 硬过滤：github.com / api / gist / codeload / uploads 永远不走 Fastly（185.199.108.0/22 等是
             // GitHub Pages / raw 等用的 Fastly 节点），无论 DoH 返回什么、探测是否超时都直接剔除。
             if (NeverOnFastly(host))
@@ -363,6 +364,19 @@ namespace GitHubAccel
                     }
                 }
             }
+            return ips;
+        }
+
+        // 合并后候选上限：防止旧缓存里失效 IP 越攒越多
+        const int MaxCandidates = 16;
+
+        static List<IPAddress> ResolveCore(string host, Entry previous)
+        {
+            int dohCount;
+            string[] seeds;
+            List<IPAddress> rejected;
+            List<IPAddress> ips = Gather(host, out dohCount, out seeds, out rejected);
+
             if (ips.Count > 0 && NeedsProbe(host))
             {
                 int unknownCount;
@@ -373,13 +387,7 @@ namespace GitHubAccel
             if (ips.Count == 0 && previous != null && previous.Ips.Count > 0)
             {
                 LogLine("刷新解析失败，沿用上次结果：" + host + " -> " + FormatIps(previous.Ips));
-                lock (cacheLock)
-                {
-                    Entry keep = new Entry();
-                    keep.Ips = new List<IPAddress>(previous.Ips);
-                    keep.ExpireUtc = DateTime.UtcNow.AddSeconds(30);
-                    cache[host] = keep;
-                }
+                KeepPrevious(host, previous.Ips, 30);
                 return new List<IPAddress>(previous.Ips);
             }
 
@@ -387,15 +395,92 @@ namespace GitHubAccel
                 + "（DoH " + dohCount + " 个，种子 " + seeds.Length + " 个"
                 + (rejected.Count > 0 ? "，剔除 " + rejected.Count + " 个错误节点：" + FormatIps(rejected) : "") + "）");
 
+            return StoreMerged(host, ips, previous);
+        }
+
+        /// <summary>
+        /// 本次结果与上一次缓存合并写入：本次校验通过的排前面，上次可用过的 IP 保留在后面当备选，
+        /// 不会因为某次刷新恰好只测出 1 个节点就把其它可用 IP 全丢掉。
+        /// </summary>
+        static List<IPAddress> StoreMerged(string host, List<IPAddress> fresh, Entry previous)
+        {
+            List<IPAddress> merged = new List<IPAddress>();
+            AddUnique(merged, fresh);
+            if (previous != null && previous.Ips != null)
+                AddUnique(merged, previous.Ips);
+            if (merged.Count > MaxCandidates)
+                merged.RemoveRange(MaxCandidates, merged.Count - MaxCandidates);
+
             lock (cacheLock)
             {
                 Entry ne = new Entry();
-                ne.Ips = new List<IPAddress>(ips);
+                ne.Ips = new List<IPAddress>(merged);
                 // 正结果缓存 30 分钟（到期后台刷新，不阻塞请求）；失败结果 20 秒后重试
-                ne.ExpireUtc = DateTime.UtcNow.AddSeconds(ips.Count > 0 ? 1800 : 20);
+                ne.ExpireUtc = DateTime.UtcNow.AddSeconds(merged.Count > 0 ? 1800 : 20);
                 cache[host] = ne;
             }
-            return ips;
+            return new List<IPAddress>(merged);
+        }
+
+        /// <summary>
+        /// 重试路径专用：不等同步探测，立刻返回「DoH + 种子」的完整候选（硬过滤后），让调用方马上开始 TLS 竞速；
+        /// 同时在后台补做 Validate 并把校验后的结果合并写回缓存。重试时不必再等 1~3 秒的 HEAD 探测。
+        /// </summary>
+        public static List<IPAddress> ResolveForRetry(string host)
+        {
+            if (string.IsNullOrEmpty(host)) return new List<IPAddress>();
+            int dohCount;
+            string[] seeds;
+            List<IPAddress> rejected;
+            List<IPAddress> quick = Gather(host, out dohCount, out seeds, out rejected);
+            List<IPAddress> snapshot = new List<IPAddress>(quick);
+            if (snapshot.Count == 0) return snapshot;
+
+            Entry previous;
+            lock (cacheLock) { cache.TryGetValue(host, out previous); }
+
+            string h = host;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    lock (GateFor(h))
+                    {
+                        List<IPAddress> validated = snapshot;
+                        if (NeedsProbe(h))
+                        {
+                            int unknownCount;
+                            validated = Validate(h, snapshot, rejected, out unknownCount);
+                        }
+                        if (validated.Count == 0)
+                        {
+                            if (previous != null && previous.Ips.Count > 0) KeepPrevious(h, previous.Ips, 30);
+                            return;
+                        }
+                        Entry prev;
+                        lock (cacheLock) { cache.TryGetValue(h, out prev); }
+                        LogLine("DNS 解析：" + h + " -> " + FormatIps(validated)
+                            + "（DoH " + dohCount + " 个，种子 " + seeds.Length + " 个"
+                            + (rejected.Count > 0 ? "，剔除 " + rejected.Count + " 个错误节点：" + FormatIps(rejected) : "") + "）");
+                        StoreMerged(h, validated, prev);
+                    }
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Start();
+            return snapshot;
+        }
+
+        static void KeepPrevious(string host, List<IPAddress> ips, int seconds)
+        {
+            lock (cacheLock)
+            {
+                Entry keep = new Entry();
+                keep.Ips = new List<IPAddress>(ips);
+                keep.ExpireUtc = DateTime.UtcNow.AddSeconds(seconds);
+                cache[host] = keep;
+            }
         }
 
         /// <summary>只清除指定域名的缓存（重试时用，避免一个域名失败把其他域名的缓存也清掉）。</summary>
@@ -514,12 +599,15 @@ namespace GitHubAccel
         }
 
         /// <summary>
-        /// 并行探测候选 IP。返回：有已验证节点时只保留它们；没有时退回“未知”节点；错误节点一律剔除。
+        /// 并行探测候选 IP。返回顺序：已验证可用的（按探测耗时从快到慢）在前，无法判定的（Unknown，未测完或探测失败）
+        /// 接在后面当备选；明确错误节点（Wrong）剔除。有 Good 时不再丢掉 Unknown——它们只是没来得及确认，
+        /// 后端 TLS 竞速会真正筛一遍，留着比丢掉更抗单点失效。
         /// </summary>
         static List<IPAddress> Validate(string host, List<IPAddress> ips, List<IPAddress> rejected, out int unknownCount)
         {
             int count = ips.Count;
             int[] results = new int[count];
+            int[] latency = new int[count];
             for (int i = 0; i < count; i++) results[i] = 1;
             object gate = new object();
             int done = 0;
@@ -531,11 +619,13 @@ namespace GitHubAccel
                 Thread t = new Thread(delegate()
                 {
                     int r;
-                    try { r = ProbeServer(ips[idx], host); }
+                    int ms = 0;
+                    try { r = ProbeServerTimed(ips[idx], host, out ms); }
                     catch { r = 1; }
                     lock (gate)
                     {
                         results[idx] = r;
+                        latency[idx] = ms;
                         done++;
                         if (r == 0) { try { firstGood.Set(); } catch { } }
                         if (done >= count) { try { allDone.Set(); } catch { } }
@@ -544,29 +634,48 @@ namespace GitHubAccel
                 t.IsBackground = true;
                 t.Start();
             }
-            // 一旦探测到第一个可用节点，最多再等 250ms 收集其他节点就返回，不再等慢节点拖满 3.5 秒
-            WaitHandle.WaitAny(new WaitHandle[] { firstGood, allDone }, 3200);
-            if (firstGood.WaitOne(0)) allDone.WaitOne(250);
+            // 等第一个可用节点最多 4.2 秒；出现后最多再等 1.2 秒收集其它节点（刷新多在后台跑，多等这一会不占请求路径），
+            // 避免旧版只等 250ms 时把大多数可用节点当成 Unknown 丢掉、候选表缩水到只剩 1 个 IP。
+            WaitHandle.WaitAny(new WaitHandle[] { firstGood, allDone }, 4200);
+            if (firstGood.WaitOne(0)) allDone.WaitOne(1200);
 
-            List<IPAddress> good = new List<IPAddress>();
+            List<int> goodIdx = new List<int>();
             List<IPAddress> unknown = new List<IPAddress>();
             lock (gate)
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (results[i] == 0) good.Add(ips[i]);
+                    if (results[i] == 0) goodIdx.Add(i);
                     else if (results[i] == 2) rejected.Add(ips[i]);
                     else unknown.Add(ips[i]);
                 }
             }
+            // 可用的按探测耗时从快到慢排：最快的优先给竞速（旧版只按 DoH/种子顺序排）
+            goodIdx.Sort(delegate(int a, int b)
+            {
+                int c = latency[a].CompareTo(latency[b]);
+                return c != 0 ? c : a.CompareTo(b);
+            });
+
+            List<IPAddress> result = new List<IPAddress>();
+            for (int i = 0; i < goodIdx.Count; i++) result.Add(ips[goodIdx[i]]);
             unknownCount = unknown.Count;
-            if (good.Count > 0) return good;
-            return unknown;
+            result.AddRange(unknown);
+            return result;
         }
 
         /// <summary>0=Good，1=Unknown（无法判定），2=Wrong（明确不是该域名的节点）。</summary>
         static int ProbeServer(IPAddress ip, string host)
         {
+            int ms;
+            return ProbeServerTimed(ip, host, out ms);
+        }
+
+        /// <summary>同 ProbeServer，额外返回本次探测耗时（毫秒）。</summary>
+        static int ProbeServerTimed(IPAddress ip, string host, out int elapsedMs)
+        {
+            DateTime t0 = DateTime.UtcNow;
+            elapsedMs = 0;
             TcpClient c = null;
             try
             {
@@ -622,7 +731,11 @@ namespace GitHubAccel
                 }
             }
             catch { return 1; }
-            finally { try { if (c != null) c.Close(); } catch { } }
+            finally
+            {
+                elapsedMs = (int)(DateTime.UtcNow - t0).TotalMilliseconds;
+                try { if (c != null) c.Close(); } catch { }
+            }
         }
 
         static int ParseStatusCode(string statusLine)
